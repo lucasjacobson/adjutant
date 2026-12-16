@@ -15,9 +15,12 @@ Conventions
   conserved). OpenSn derives absorption as total minus the P0 nu-scatter row sum, so no separate
   absorption or multiplicity data are needed.
 * Cross sections are flux-weighted by the spectrum of the run they come from, so they are only as
-  good as that run's spectrum is for the problem being solved.
+  good as that run's spectrum is for the problem being solved. ``generic_library`` instead weights
+  every material by one fixed spectrum (Maxwellian, 1/E, fission), like the generic libraries
+  ADVANTG ships, for materials the problem doesn't contain.
 """
 
+import warnings
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -219,3 +222,124 @@ def group_response(statepoint: str | Path | openmc.StatePoint, name: str) -> dic
     f, f_sd = flux.mean.ravel()[::-1], flux.std_dev.ravel()[::-1]
     sigma = np.divide(r, f, out=np.zeros_like(r), where=f > 0)
     return {"sigma": sigma, "flux": f, "flux_std": f_sd, "rate": r, "rate_std": r_sd}
+
+
+def weighting_spectrum(
+    e_max: float,
+    kt: float = 0.0253,
+    e_thermal: float = 0.125,
+    e_fission: float = 820.3e3,
+    theta: float = 1.4e6,
+    points: int = 2000,
+) -> openmc.stats.Tabular:
+    """NJOY's standard weighting function (IWT=4) up to ``e_max`` eV, as a histogram.
+
+    A Maxwellian of temperature ``kt`` below ``e_thermal``, 1/E up to ``e_fission``, and a fission
+    spectrum sqrt(E) exp(-E/theta) above, joined continuously.
+    """
+
+    def shape(e):
+        maxwell = e / kt**2 * np.exp(-e / kt)
+        c = e_thermal / kt**2 * np.exp(-e_thermal / kt) * e_thermal  # 1/E level at e_thermal
+        fission = np.sqrt(e) * np.exp(-e / theta)
+        f_scale = c / e_fission / (np.sqrt(e_fission) * np.exp(-e_fission / theta))
+        return np.where(e < e_thermal, maxwell, np.where(e < e_fission, c / e, f_scale * fission))
+
+    edges = np.logspace(-5, np.log10(e_max), points + 1)
+    mid = np.sqrt(edges[1:] * edges[:-1])
+    p = shape(mid)
+    p /= (p * np.diff(edges)).sum()
+    return openmc.stats.Tabular(edges, np.append(p, 0.0), interpolation="histogram")
+
+
+def generic_library(
+    materials: Iterable[openmc.Material],
+    groups: str | Sequence[float] | openmc.mgxs.EnergyGroups,
+    path: str | Path,
+    legendre_order: int = 3,
+    particles: int = 20_000_000,
+    batches: int = 10,
+    optical_thickness: float = 1.0,
+    threads: int | None = None,
+    cwd: str | Path = ".",
+) -> openmc.mgxs.Library:
+    """Write an infinitely dilute library, every material weighted by ``weighting_spectrum``.
+
+    Each material fills its own sphere of radius 1 cm (vacuum outside), diluted so that its total
+    cross section at 0.0253 eV times the radius is ``optical_thickness``. A point source at the
+    centre emits the weighting spectrum, and the tallied cross sections are scaled back to full
+    density. Only the flux shape *within* each group affects a group's cross sections, so the
+    sphere need not be thin; about one mean free path keeps that shape close to the weighting
+    spectrum while giving the scatter matrices enough collisions (a 0.1-mfp sphere leaves 99.5%
+    of neutrons uncollided).
+    Datasets are named as by ``dataset_name``. Returns the library (loaded), for error checks.
+    """
+    from openmc.plotter import calculate_cexs
+
+    eg = energy_groups(groups)
+    e_max = float(eg.group_edges[-1])
+    spectrum = weighting_spectrum(e_max)
+    cells, sources, dilution = [], [], {}
+    for k, mat in enumerate(sorted(materials, key=lambda m: m.id)):
+        print(f"m{mat.id} {mat.name}: reading its total cross section...", flush=True)
+        e, xs = calculate_cexs(mat, ["total"], ROOM_TEMPERATURE)
+        sigma_t = float(np.interp(0.0253, e, xs[0]))
+        d = min(1.0, optical_thickness / sigma_t)
+        print(f"  {sigma_t:.3g} /cm at 0.0253 eV: diluted by {d:.3g}", flush=True)
+        with warnings.catch_warnings():  # the copy keeps the id, which names its dataset
+            warnings.simplefilter("ignore", openmc.IDWarning)
+            diluted = mat.clone()
+            diluted.id = mat.id
+        diluted.set_density("g/cm3", mat.get_mass_density() * d)
+        dilution[mat.id] = d
+        centre = (4.0 * k, 0.0, 0.0)
+        sphere = openmc.Sphere(*centre, r=1.0, boundary_type="vacuum")
+        cells.append(openmc.Cell(fill=diluted, region=-sphere))
+        sources.append(
+            openmc.IndependentSource(
+                space=openmc.stats.Point(centre),
+                angle=openmc.stats.Isotropic(),
+                energy=spectrum,
+                strength=1.0,
+            )
+        )
+    # Everything outside the spheres is unreachable (their surfaces are vacuum), but must exist.
+    outside = openmc.Cell(region=~openmc.Union([c.region for c in cells]))
+    model = openmc.Model()
+    model.geometry = openmc.Geometry(cells + [outside])
+    model.settings = openmc.Settings()
+    model.settings.run_mode = "fixed source"
+    model.settings.particles = particles // batches
+    model.settings.batches = batches
+    model.settings.source = sources
+    model.settings.temperature = {"default": ROOM_TEMPERATURE, "method": "interpolation"}
+    print("building tallies...", flush=True)
+    lib = add_library(model, eg, legendre_order)
+    sp = model.run(cwd=str(cwd), threads=threads)
+    print("processing tallies into cross sections...", flush=True)
+    names = export_opensn(lib, sp, path)
+
+    import h5py
+
+    # Undo the dilution: every stored cross section is macroscopic (multiplicities are ratios).
+    with h5py.File(path, "r+") as f:
+        for name, mat in zip(names, lib.domains, strict=True):
+            scale = 1.0 / dilution[mat.id]
+            t = f[name][f"{int(round(ROOM_TEMPERATURE))}K"]
+            for key in ("total", "absorption", "scatter_data/scatter_matrix"):
+                t[key][...] = t[key][()] * scale
+            stored = []
+            t.visititems(
+                lambda n, o, out=stored: out.append(n) if isinstance(o, h5py.Dataset) else None
+            )
+            unknown = set(stored) - {
+                "total",
+                "absorption",
+                "scatter_data/scatter_matrix",
+                "scatter_data/multiplicity_matrix",
+                "scatter_data/g_min",
+                "scatter_data/g_max",
+            }
+            if unknown:
+                raise ValueError(f"{name}: don't know how to undilute {sorted(unknown)}")
+    return lib

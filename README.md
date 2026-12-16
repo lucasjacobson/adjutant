@@ -52,7 +52,11 @@ ruff check --fix . && ruff format .       # fix everything
     run's flux in each material. Writes OpenMC's MGXS HDF5 format, which OpenSn loads with
     `MultiGroupXS().LoadFromOpenMC(file, "m<id>", 294)`. It holds the total cross section and the
     P_N nu-scatter matrix, from which OpenSn derives absorption. Also collapses a response function
-    (e.g. a reaction cross section in a detector cell) to groups.
+    (e.g. a reaction cross section in a detector cell) to groups. `generic_library` makes a
+    problem-independent library instead: each material in a 1 cm sphere fed NJOY's standard
+    weighting spectrum (Maxwellian, 1/E, fission), diluted to about one mean free path at
+    0.0253 eV and scaled back, so its cross sections are weighted by that spectrum whatever the
+    problem.
   - `sn.py`: OpenSn forward and adjoint solves on an ADVANTG-style Cartesian mesh, and
     `write_fluxes`, which dumps each rank's angular fluxes and flux moments.
   - `dr.py`: per-cell sensitivities to the total and scatter cross sections from those dumps,
@@ -62,8 +66,9 @@ ruff check --fix . && ruff format .       # fix everything
   - `caribu/`: a D-D neutron source in a water moderator, behind which a U-235 target's fission
     rate is the response. The source is made by beam-target from `source.toml`. Run with
     `bash problems/caribu/run.sh [particles] [batches] [threads]`. `mgxs.py` builds its
-    multigroup library, and `check_mgxs.py` loads it in OpenSn. `sn_prep.py` and `sn_solve.py`
-    run the OpenSn solves, and `dr_map.py` makes the δR map from them.
+    multigroup library, and `check_mgxs.py` loads it in OpenSn. `generic_mgxs.py` builds the
+    generic library of all the candidate materials (`--only ID` rebuilds one). `sn_prep.py` and
+    `sn_solve.py` run the OpenSn solves, and `dr_map.py` makes the δR map from them.
 - `local/`: gitignored scratch space. Code in it can `import adjutant`.
 
 ## Status
@@ -119,11 +124,21 @@ ruff check --fix . && ruff format .       # fix everything
 
     So the map ranks cells and materials and gives the direction of change, as a gradient, but
     not the size of a whole-cell swap. PADVANTG's δR had the same limitation.
-- **Next:** cross sections for the candidate materials, so the map covers all 16.
-- **Open question: cross sections for candidate materials** (ones not in the base design). Flux
-  weighting needs the material to be present. Trace amounts in the base design would give the right
-  local spectrum for the total cross section, but not for the scatter matrices: those are tallied
-  from collisions, which trace amounts almost never have.
+- **Candidate cross sections:** a generic library (`generic_mgxs.py`) for the 15 candidates
+  other than U-235 (fissile; δR has no fission term yet). δR takes every material's cross
+  sections from it, the cell's current one included, so each difference compares like with like;
+  the transport solves keep the problem-weighted library. 2e8 histories take 95 s of transport
+  (7.5 min in all, mostly Python reading data and processing tallies). Worst errors: total and
+  absorption 0.3-3%; scatter matrices 3-9% (entries with at least 1% of their row) except air
+  (too thin to collide even at full density) and gadolinium and boron (diluted 1000x and 100x for
+  their thermal absorption, so fast neutrons rarely scatter), whose effect is mostly absorption.
+  Water -> iron in the test cell: δR -8.03% with it, -7.94% with the problem-weighted library.
+- **δR map, all candidates** (108 s from the saved fluxes). The largest gains are reflectors in
+  the void just behind the target: polyethylene +28% per cell, water +21%, iron +8%. Strong
+  absorbers are far past first order (gadolinium in the moderator: -35,000%, an impossible
+  number), so for them the map gives the sign and the ranking only.
+- **Next:** let a material be concentrated above full density in the generic library (air), and
+  cut the Python overhead (the data reading only needs a rough thermal total cross section).
 
 ## Notes carried over from PADVANTG
 

@@ -12,7 +12,9 @@ target cells, where the source or the response would change too), the candidates
 the per-cell sensitivity to the total cross section. ``--box`` prints the summed δR over the cells
 whose centres lie in a box, to compare with a direct re-solve (sn_solve.py --substitute).
 
-The candidates are the materials in the multigroup library (the base design's) and void.
+The candidates are void and every material in the library: by default runs/mgxs/generic.h5
+(generic_mgxs.py), used for the cell's current material too, so each difference compares like
+with like; --library problem uses the solves' own library (the base design's three materials).
 """
 
 import argparse
@@ -40,6 +42,12 @@ def main():
     ap.add_argument("--ranks", type=int, default=12)
     ap.add_argument("--prep", default="prep-c2")
     ap.add_argument(
+        "--library",
+        default="generic",
+        choices=["generic", "problem"],
+        help="cross sections for δR: generic.h5 (every candidate) or the solves' own mgxs.h5",
+    )
+    ap.add_argument(
         "--box",
         nargs=7,
         action="append",
@@ -56,8 +64,13 @@ def main():
     )
     groups = sens["total"].shape[-1]
     xs = {sn.VOID: (np.zeros(groups), np.zeros((1, groups, groups)))}
-    for name in p["names"]:
-        xs[int(name[1:])] = dr.read_openmc_xs(RUNS / "mgxs" / "mgxs.h5", str(name))
+    library = RUNS / "mgxs" / ("generic.h5" if args.library == "generic" else "mgxs.h5")
+    import h5py
+
+    with h5py.File(library, "r") as f:
+        names = [n for n in f if n.startswith("m")]
+    for name in names:
+        xs[int(name[1:])] = dr.read_openmc_xs(library, name)
     candidates = sorted(xs)
     ids = p["ids"]
     dmap = dr.substitution_map(sens, ids, xs, candidates)
@@ -72,7 +85,7 @@ def main():
     phi0 = np.einsum("i,xyzig->xyzg", weights, sens["phi"][..., :, 0, :])
     response = float((phi0[tgt] * vol[tgt][:, None]).sum(axis=0) @ p["response"])
 
-    tag = args.prep.removeprefix("prep")
+    tag = args.prep.removeprefix("prep") + ("" if args.library == "generic" else "-problem")
     out = RUNS / "sn" / f"dr{tag}.npz"
     np.savez(
         out,
