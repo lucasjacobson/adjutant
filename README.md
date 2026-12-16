@@ -46,14 +46,27 @@ ruff check --fix . && ruff format .       # fix everything
 - `adjutant/`: the Python package
   - `mcnp.py`: MCNP input helpers: inline `read file =` cards (`python -m adjutant.mcnp flatten deck.i`)
     and read si/sp/ds source cards
+  - `mgxs.py`: multigroup cross sections from an OpenMC continuous-energy run, weighted by that
+    run's flux in each material. Writes OpenMC's MGXS HDF5 format, which OpenSn loads with
+    `MultiGroupXS().LoadFromOpenMC(file, "m<id>", 294)`. It holds the total cross section and the
+    P_N nu-scatter matrix, from which OpenSn derives absorption. Also collapses a response function
+    (e.g. a reaction cross section in a detector cell) to groups.
 - `local/`: gitignored, for test problems and their inputs and outputs (e.g. models built from
   third-party MCNP decks). Code in it can `import adjutant`.
 
 ## Status
 
-- **Next:** multigroup cross sections from OpenMC, then OpenSn forward and adjoint solves, then
-  the δR map. Check the map against OpenSn's `CrossSectionSensitivityPostprocessor` and against
-  direct re-solves.
+- **Multigroup cross sections:** working. On the first test problem: SCALE-44 groups, cut at the top
+  source energy (41 groups), P3, 10⁷ histories. The water library is converged to ≤1%; the thin iron and
+  aluminium regions are converged to 1–3% (totals) and 5–11% (main scatter-matrix entries).
+  The group-collapsed response reproduces the continuous-energy MCNP answer to 0.3%.
+- **Next:** OpenSn forward and adjoint solves with that library, checked against the
+  continuous-energy answer. Then the δR map, checked against OpenSn's
+  `CrossSectionSensitivityPostprocessor` and against direct re-solves.
+- **Open question: cross sections for candidate materials** (ones not in the base design). Flux
+  weighting needs the material to be present. Trace amounts in the base design would give the right
+  local spectrum for the total cross section, but not for the scatter matrices: those are tallied
+  from collisions, which trace amounts almost never have.
 
 ## Notes carried over from PADVANTG
 
