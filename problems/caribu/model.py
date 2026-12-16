@@ -24,7 +24,8 @@ All dimensions in cm, inside a 40 cm cube centred on the origin with vacuum boun
         |  water moderator, |y|,|z| < 12.5     | window region |y|,|z| < 7.5,
                                                  iron frame out to 20
 
-Usage: python model.py [--particles N] [--batches B] [--outdir DIR]   (writes model.xml)
+Usage: python model.py [--particles N] [--batches B] [--isotropic] [--outdir DIR]
+(writes model.xml)
 """
 
 import argparse
@@ -110,7 +111,11 @@ def u235_fission_filter() -> openmc.EnergyFunctionFilter:
     return openmc.EnergyFunctionFilter.from_tabulated1d(u235[18].xs[temp])
 
 
-def build_model(particles: int = 100_000, batches: int = 10) -> openmc.Model:
+def build_model(
+    particles: int = 100_000, batches: int = 10, isotropic: bool = False
+) -> openmc.Model:
+    """The model with its tallies. ``isotropic`` emits every source term isotropically (same
+    positions and spectra), the source the deterministic solves use."""
     geom = geometry()
     model = openmc.Model(geometry=geom)
     model.materials = openmc.Materials(geom.get_all_materials().values())
@@ -120,6 +125,9 @@ def build_model(particles: int = 100_000, batches: int = 10) -> openmc.Model:
     s.particles = particles
     s.batches = batches
     s.source = source()
+    if isotropic:
+        for src in s.source:
+            src.angle = openmc.stats.Isotropic()
     s.output = {"summary": True}
     model.settings = s
 
@@ -138,10 +146,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--particles", type=int, default=100_000)
     ap.add_argument("--batches", type=int, default=10)
-    ap.add_argument("--outdir", default=str(HERE / "runs" / "openmc"))
+    ap.add_argument("--isotropic", action="store_true", help="emit the source isotropically")
+    ap.add_argument("--outdir", default=None, help="default runs/openmc or runs/openmc-iso")
     args = ap.parse_args()
 
-    model = build_model(args.particles, args.batches)
+    model = build_model(args.particles, args.batches, args.isotropic)
+    if args.outdir is None:
+        args.outdir = HERE / "runs" / ("openmc-iso" if args.isotropic else "openmc")
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
     model.export_to_model_xml(out / "model.xml")
