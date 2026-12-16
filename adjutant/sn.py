@@ -238,8 +238,11 @@ def groupsets(
     ]
     if split < num_groups:
         # Upscatter groups: one groupset with two-grid DSA, or (thermal_block) groupsets of that
-        # many groups, each with within-group DSA, coupled by Gauss-Seidel across groupsets as
-        # Denovo does. The latter keeps each GMRES vector small.
+        # many groups, each with two-grid DSA, coupled by Gauss-Seidel across groupsets. Memory
+        # is dominated by groupset-sized copies of the flux moments (GMRES, sources), so it grows
+        # with cells x groups in the groupset x moments: caribu's coarse mesh peaks at 12.9 GB at
+        # P3 with one upscatter groupset, 9.3 GB with groupsets of 15 and 5.3 GB at P1. Splitting
+        # saves less than it costs in outer iterations (groupsets of 8 run ~10x slower).
         step = thermal_block or num_groups - split
         for g in range(split, num_groups, step):
             last = min(g + step, num_groups) - 1
@@ -250,7 +253,7 @@ def groupsets(
                     # Within-group DSA builds one diffusion matrix per group (~1 GB per rank
                     # per group on caribu's fine mesh); two-grid DSA alone is far cheaper.
                     "apply_wgdsa": thermal_wgdsa,
-                    "apply_tgdsa": thermal_block is None and last > g,
+                    "apply_tgdsa": last > g,
                 }
             )
     return sets

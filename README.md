@@ -90,6 +90,10 @@ ruff check --fix . && ruff format .       # fix everything
   cell against 1), and two-grid DSA makes up most of it with a third as many sweeps. ADVANTG's
   adjoint with upscatter is wrong on both meshes. On PADVANTG's full mesh Denovo's forward solve
   takes 189 s and is 4.9% high; with upscatter off, as PADVANTG ran it, 17 s and 53% high.
+  OpenSn doesn't fit PADVANTG's full mesh at P3 with upscatter in 28 GB: its memory grows with
+  cells × groups per groupset × flux moments (12.9 GB on the coarse mesh at P3, 5.3 GB at P1),
+  where Denovo needs a few GB. The coarse mesh, which barely changes OpenSn's answer, is the
+  comparison mesh.
 - **Next:** the δR map, checked against OpenSn's `CrossSectionSensitivityPostprocessor` and
   against direct re-solves.
 - **Open question: cross sections for candidate materials** (ones not in the base design). Flux
