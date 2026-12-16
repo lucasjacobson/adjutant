@@ -158,11 +158,39 @@ def write_void_xs(path: str | Path, num_groups: int) -> None:
 # OpenSn side
 
 
-def make_mesh(x: np.ndarray, y: np.ndarray, z: np.ndarray, ids: np.ndarray):
-    """An OpenSn orthogonal mesh with block ids from ``ids`` [ix, iy, iz] (see material_ids)."""
-    from pyopensn.mesh import OrthogonalMeshGenerator
+def kba_cuts(nodes: np.ndarray, parts: int) -> list[float]:
+    """Interior node positions that split ``nodes``' cells into ``parts`` near-equal runs."""
+    n = len(nodes) - 1
+    return [float(nodes[round(i * n / parts)]) for i in range(1, parts)]
 
-    mesh = OrthogonalMeshGenerator(node_sets=[list(x), list(y), list(z)]).Execute()
+
+def kba_layout(ranks: int) -> tuple[int, int]:
+    """The most nearly square (nx, ny) with nx * ny = ranks, nx >= ny."""
+    ny = max(d for d in range(1, int(ranks**0.5) + 1) if ranks % d == 0)
+    return ranks // ny, ny
+
+
+def make_mesh(
+    x: np.ndarray,
+    y: np.ndarray,
+    z: np.ndarray,
+    ids: np.ndarray,
+    kba: tuple[int, int] | None = None,
+):
+    """An OpenSn orthogonal mesh with block ids from ``ids`` [ix, iy, iz] (see material_ids).
+
+    ``kba=(nx, ny)`` partitions it in KBA columns, as Denovo does, instead of OpenSn's default
+    (ParMETIS); nx * ny must equal the number of MPI ranks.
+    """
+    from pyopensn.mesh import KBAGraphPartitioner, OrthogonalMeshGenerator
+
+    extra = {}
+    if kba:
+        nx, ny = kba
+        extra["partitioner"] = KBAGraphPartitioner(
+            nx=nx, ny=ny, nz=1, xcuts=kba_cuts(x, nx), ycuts=kba_cuts(y, ny)
+        )
+    mesh = OrthogonalMeshGenerator(node_sets=[list(x), list(y), list(z)], **extra).Execute()
     cx, cy, cz = cell_centres(x), cell_centres(y), cell_centres(z)
 
     def block(centroid, _old):
@@ -236,12 +264,14 @@ def fixed_source_problem(
     volumetric_sources: list,
     adjoint: bool = False,
     verbose: bool = False,
+    sweep_type: str = "AAH",
 ):
     """A steady fixed-source DiscreteOrdinatesProblem with vacuum boundaries everywhere."""
     from pyopensn.solver import DiscreteOrdinatesProblem
 
     return DiscreteOrdinatesProblem(
         mesh=mesh,
+        sweep_type=sweep_type,
         num_groups=num_groups,
         groupsets=sets,
         xs_map=[{"block_ids": [b], "xs": xs} for b, xs in xs_by_block.items()],

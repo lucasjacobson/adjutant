@@ -71,18 +71,25 @@ ruff check --fix . && ruff format .       # fix everything
   aluminium regions are converged to 1–3% (totals) and 5–11% (main scatter-matrix entries). The
   group-collapsed response reproduces the continuous-energy answer exactly.
 - **OpenSn forward and adjoint solves:** working, with upscatter. On caribu (PADVANTG's mesh
-  coarsened by 2, P3, 128 directions, 12 ranks) both give 5.075e8, 1.6% below OpenMC with the
-  same source emitted isotropically (5.159e8 ± 0.19%); they agree with each other to 0.01%. Each
-  takes about 2.5 minutes and 14 GB. The settings that matter: fast groups in groupsets of 4 with
-  polar angle aggregation, and the 29 upscatter groups in one groupset with two-grid DSA only
-  (within-group DSA there ran out of memory; splitting the upscatter groups converged far too
-  slowly). Without upscatter, the coarse mesh changes the answer by 0.15% from PADVANTG's mesh
-  and runs 5.5× faster.
-- **ADVANTG 3.2.1 for reference** (Denovo, PADVANTG's full mesh, 24 ranks, its own 27-group
-  library, step characteristics): with upscatter off, as PADVANTG ran it, Denovo solves in
-  17–21 s but its forward estimate is 53% high (adjoint 3% low). With upscatter on, the forward
-  solve takes 189 s and is 5% high, and the adjoint is 66% low. Not yet like for like: the meshes,
-  group structures, libraries and spatial methods all differ.
+  coarsened by 2, P3, 128 directions, 12 ranks) the forward solve gives 5.07e8, 1.7% below OpenMC
+  with the same source emitted isotropically (5.159e8 ± 0.19%), in about 90 s and 13 GB; the
+  adjoint agrees to 0.6%. The settings that matter: a KBA partition, fast groups in groupsets of
+  4 with polar angle aggregation, and the 29 upscatter groups in one groupset with two-grid DSA
+  only (within-group DSA there ran out of memory; splitting the upscatter groups converged far
+  too slowly). Without upscatter, the coarse mesh changes the answer by 0.15% from PADVANTG's
+  mesh and runs 5.5× faster. Coarsening by 3 leaves no cell centre in the source spot.
+- **Comparison with ADVANTG 3.2.1** (Denovo, its own 27-group library, step characteristics,
+  upscatter on), on the same coarse mesh and at Denovo's tolerance (1e-3):
+
+  | | Forward wall time | Forward estimate | Adjoint wall time | Adjoint estimate |
+  |---|---|---|---|---|
+  | ADVANTG / Denovo, 24 ranks | 69 s (24 s solve) | +1.9% | 46 s (5 s solve) | −71% |
+  | OpenSn, 12 ranks | 84 s | −1.6% | 59 s | −2.2% |
+
+  Each OpenSn sweep costs about 7× Denovo's per cell, direction and group (8 PWLD unknowns per
+  cell against 1), and two-grid DSA makes up most of it with a third as many sweeps. ADVANTG's
+  adjoint with upscatter is wrong on both meshes. On PADVANTG's full mesh Denovo's forward solve
+  takes 189 s and is 4.9% high; with upscatter off, as PADVANTG ran it, 17 s and 53% high.
 - **Next:** the δR map, checked against OpenSn's `CrossSectionSensitivityPostprocessor` and
   against direct re-solves.
 - **Open question: cross sections for candidate materials** (ones not in the base design). Flux

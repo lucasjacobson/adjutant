@@ -9,9 +9,10 @@ estimates can be compared (they should agree to the solver tolerance).
 Usage: mpiexec -n N python sn_solve.py forward|adjoint [--polar P] [--azimuthal A] [--order L]
 
 The defaults are the settings that worked best on caribu (12 ranks, 28 GB): PADVANTG's mesh
-coarsened by 2, P3, 128 directions, fast groups in groupsets of 4 swept with polar angle
-aggregation, and the upscatter groups in one groupset with two-grid DSA only. Forward and adjoint
-each take about 2.5 minutes, use 14 GB, and agree with OpenMC to 1.6%.
+coarsened by 2, P3, 128 directions, a KBA partition, fast groups in groupsets of 4 swept with
+polar angle aggregation, the upscatter groups in one groupset with two-grid DSA only, and a
+tolerance of 1e-4. The forward solve takes about 95 s and 13 GB and is 1.7% below OpenMC; at
+1e-3, as ADVANTG runs Denovo, 85 s with the same answer to 0.1%.
 """
 
 import argparse
@@ -42,7 +43,7 @@ def main():
     ap.add_argument("--polar", type=int, default=8, help="polar angles over the whole sphere")
     ap.add_argument("--azimuthal", type=int, default=16, help="azimuthal angles")
     ap.add_argument("--order", type=int, default=3, help="scattering (P_N) order")
-    ap.add_argument("--tol", type=float, default=1e-5)
+    ap.add_argument("--tol", type=float, default=1e-4)
     ap.add_argument("--aggregation", default="polar", choices=["single", "polar", "azimuthal"])
     ap.add_argument("--block", type=int, default=4, help="groups per downscatter groupset")
     ap.add_argument("--wgdsa", action="store_true", help="upscatter groups: within-group DSA too")
@@ -59,6 +60,17 @@ def main():
         action="store_true",
         help="library with upscatter dropped (runs/sn/mgxs_noup.h5), as ADVANTG does",
     )
+    ap.add_argument(
+        "--gmres-restart", type=int, default=10, help="Krylov vectors kept per groupset"
+    )
+    ap.add_argument(
+        "--kba",
+        type=int,
+        nargs=2,
+        metavar=("NX", "NY"),
+        help="KBA partition, NX*NY = ranks (default: the most nearly square one)",
+    )
+    ap.add_argument("--sweep-type", default="AAH", choices=["AAH", "CBC"])
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument(
         "--prep", default="prep-c2", help="inputs runs/sn/<PREP>.npz (prep = PADVANTG mesh)"
@@ -83,7 +95,8 @@ def main():
     xs[sn.VOID] = MultiGroupXS()
     xs[sn.VOID].LoadFromOpenSn(str(RUNS / "sn" / "void.xs"))
 
-    mesh = sn.make_mesh(p["x"], p["y"], p["z"], p["ids"])
+    args.kba = args.kba or sn.kba_layout(MPI.COMM_WORLD.size)
+    mesh = sn.make_mesh(p["x"], p["y"], p["z"], p["ids"], kba=args.kba)
     quad = GLCProductQuadrature3DXYZ(
         n_polar=args.polar, n_azimuthal=args.azimuthal, scattering_order=args.order
     )
@@ -99,6 +112,7 @@ def main():
         block=args.block,
         thermal_block=args.thermal_block,
         thermal_wgdsa=args.wgdsa,
+        gmres_restart=args.gmres_restart,
     )
     if args.bench:
         k = args.bench
@@ -123,7 +137,14 @@ def main():
     else:
         source = VolumetricSource(logical_volume=src_lv, group_strength=list(p["source_density"]))
     problem = sn.fixed_source_problem(
-        mesh, xs, num_groups, sets, [source], adjoint=adjoint, verbose=args.verbose
+        mesh,
+        xs,
+        num_groups,
+        sets,
+        [source],
+        adjoint=adjoint,
+        verbose=args.verbose,
+        sweep_type=args.sweep_type,
     )
     t_setup = time.time() - t0
     if args.bench:
@@ -135,7 +156,8 @@ def main():
             dt = time.time() - t1
             print(
                 f"\nBENCH ranks={MPI.COMM_WORLD.size} groups/set={args.bench} "
-                f"agg={args.aggregation} P{args.order} dirs={args.polar * args.azimuthal}: "
+                f"agg={args.aggregation} kba={args.kba} sweep={args.sweep_type} P{args.order} "
+                f"dirs={args.polar * args.azimuthal}: "
                 f"setup {t_setup:.1f} s, one sweep of all {num_groups} groups {dt:.2f} s, "
                 f"{dt / (n_unknowns * num_groups) * 1e9:.2f} ns per unknown"
             )
