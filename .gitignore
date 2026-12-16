@@ -1,0 +1,12 @@
+# Project-local Python packages (installed with pip --target)
+.pydeps/
+__pycache__/
+
+# MCNP inputs and everything derived from them (third-party copyright; see problem-1/README.md)
+problem-*/mcnp/
+problem-*/openmc/
+
+# Run outputs
+*.h5
+*.log
+*.png
