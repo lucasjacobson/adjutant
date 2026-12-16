@@ -26,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 import openmc
+import openmc.data
 import openmc.mgxs
 
 # 'consistent' matrices take the scattering rate from a tracklength tally and only the
@@ -252,6 +253,37 @@ def weighting_spectrum(
     return openmc.stats.Tabular(edges, np.append(p, 0.0), interpolation="histogram")
 
 
+def macroscopic_total(material: openmc.Material, energy: float, temperature: str = "294K") -> float:
+    """Free-atom total cross section (1/cm) of ``material`` at ``energy`` eV, without S(α,β).
+
+    Reads only each nuclide's energy grid and its non-redundant reaction cross sections from the
+    library in ``openmc.config["cross_sections"]``: openmc.plotter.calculate_cexs loads every
+    angle-energy distribution too, which takes minutes for thermal scattering data.
+    """
+    import h5py
+
+    library = openmc.data.DataLibrary.from_xml(openmc.config["cross_sections"])
+    total = 0.0
+    for nuclide, density in material.get_nuclide_atom_densities().items():
+        with h5py.File(library.get_by_material(nuclide)["path"], "r") as f:
+            g = f[nuclide]
+            grid = g["energy"][temperature][()]
+            sigma = 0.0
+            for reaction in g["reactions"].values():
+                if reaction.attrs["redundant"] or temperature not in reaction:
+                    continue
+                xs = reaction[temperature]["xs"]
+                start = int(xs.attrs["threshold_idx"])
+                values = xs[()]
+                sigma += float(
+                    np.interp(
+                        energy, grid[start : start + values.size], values, left=0.0, right=0.0
+                    )
+                )
+        total += density * sigma  # atoms/b-cm x barns
+    return total
+
+
 def generic_library(
     materials: Iterable[openmc.Material],
     groups: str | Sequence[float] | openmc.mgxs.EnergyGroups,
@@ -266,7 +298,8 @@ def generic_library(
     """Write an infinitely dilute library, every material weighted by ``weighting_spectrum``.
 
     Each material fills its own sphere of radius 1 cm (vacuum outside), diluted so that its total
-    cross section at 0.0253 eV times the radius is ``optical_thickness``. A point source at the
+    cross section at 0.0253 eV times the radius is ``optical_thickness`` (free-atom, so materials
+    with S(α,β) end up somewhat thicker: water about 1.7 mean free paths). A point source at the
     centre emits the weighting spectrum, and the tallied cross sections are scaled back to full
     density. Only the flux shape *within* each group affects a group's cross sections, so the
     sphere need not be thin; about one mean free path keeps that shape close to the weighting
@@ -274,18 +307,16 @@ def generic_library(
     of neutrons uncollided).
     Datasets are named as by ``dataset_name``. Returns the library (loaded), for error checks.
     """
-    from openmc.plotter import calculate_cexs
-
     eg = energy_groups(groups)
     e_max = float(eg.group_edges[-1])
     spectrum = weighting_spectrum(e_max)
     cells, sources, dilution = [], [], {}
     for k, mat in enumerate(sorted(materials, key=lambda m: m.id)):
-        print(f"m{mat.id} {mat.name}: reading its total cross section...", flush=True)
-        e, xs = calculate_cexs(mat, ["total"], ROOM_TEMPERATURE)
-        sigma_t = float(np.interp(0.0253, e, xs[0]))
+        sigma_t = macroscopic_total(mat, 0.0253)
         d = min(1.0, optical_thickness / sigma_t)
-        print(f"  {sigma_t:.3g} /cm at 0.0253 eV: diluted by {d:.3g}", flush=True)
+        print(
+            f"m{mat.id} {mat.name}: {sigma_t:.3g} /cm at 0.0253 eV, diluted by {d:.3g}", flush=True
+        )
         with warnings.catch_warnings():  # the copy keeps the id, which names its dataset
             warnings.simplefilter("ignore", openmc.IDWarning)
             diluted = mat.clone()

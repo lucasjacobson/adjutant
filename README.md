@@ -127,8 +127,8 @@ ruff check --fix . && ruff format .       # fix everything
 - **Candidate cross sections:** a generic library (`generic_mgxs.py`) for the 15 candidates
   other than U-235 (fissile; δR has no fission term yet). δR takes every material's cross
   sections from it, the cell's current one included, so each difference compares like with like;
-  the transport solves keep the problem-weighted library. 2e8 histories take 95 s of transport
-  (7.5 min in all, mostly Python reading data and processing tallies). Worst errors: total and
+  the transport solves keep the problem-weighted library. 2e8 histories take 107 s in all, 88 s
+  of it transport. Worst errors: total and
   absorption 0.3-3%; scatter matrices 3-9% (entries with at least 1% of their row) except air
   (too thin to collide even at full density) and gadolinium and boron (diluted 1000x and 100x for
   their thermal absorption, so fast neutrons rarely scatter), whose effect is mostly absorption.
@@ -137,8 +137,7 @@ ruff check --fix . && ruff format .       # fix everything
   the void just behind the target: polyethylene +28% per cell, water +21%, iron +8%. Strong
   absorbers are far past first order (gadolinium in the moderator: -35,000%, an impossible
   number), so for them the map gives the sign and the ranking only.
-- **Next:** let a material be concentrated above full density in the generic library (air), and
-  cut the Python overhead (the data reading only needs a rough thermal total cross section).
+- **Next:** let a material be concentrated above full density in the generic library (air).
 
 ## Notes carried over from PADVANTG
 
