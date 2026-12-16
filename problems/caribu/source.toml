@@ -1,0 +1,31 @@
+# beam-target input for the caribu D-D neutron source (https://github.com/lucasjacobson/beam-target).
+#
+# A 320 keV deuteron beam, 2 cm across, stops in a 3.3 um titanium deuteride film at the end of
+# the beam tube, at x = 1 cm, making D(d,n)3He neutrons. The yield is fixed at 1e11 n/s, so the
+# OpenMC tallies come out per second (beam-target's sources carry their rates as strengths).
+#
+# Run with:  beam-target problems/caribu/source.toml -o problems/caribu/runs/source
+#            (writes runs/source/caribu/source.h5, which model.py reads)
+
+[materials."TiD1.5"]
+phase   = "solid"
+density = "2.6 g/cm3"
+atoms   = { Ti = 1.0, D = 1.5 }
+
+[regions.film]
+material      = "TiD1.5"
+length        = "3.3 um"  # thicker than the beam's range: the beam stops in it
+position_bins = 20
+
+[cases.caribu]
+beam              = "deuteron"
+regions           = ["film"]
+beam_energy_entry = "320 keV"
+yield_total       = 1e11  # n/s; the beam current is calculated
+beam_radius_entry = "1 cm"
+angle_bin_width   = "3 deg"
+energy_bin_width  = "0.01 MeV"
+stopping_power    = "icru49"
+nuclear_data      = ["drosg"]
+beam_direction    = "+x"
+entry_position    = ["1 cm", "0 cm", "0 cm"]
