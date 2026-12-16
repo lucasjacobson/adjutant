@@ -7,6 +7,11 @@ and writes runs/sn/<mode>.npz with the group flux integrals over both regions, s
 estimates can be compared (they should agree to the solver tolerance).
 
 Usage: mpiexec -n N python sn_solve.py forward|adjoint [--polar P] [--azimuthal A] [--order L]
+
+The defaults are the settings that worked best on caribu (12 ranks, 28 GB): PADVANTG's mesh
+coarsened by 2, P3, 128 directions, fast groups in groupsets of 4 swept with polar angle
+aggregation, and the upscatter groups in one groupset with two-grid DSA only. Forward and adjoint
+each take about 2.5 minutes, use 14 GB, and agree with OpenMC to 1.6%.
 """
 
 import argparse
@@ -36,9 +41,17 @@ def main():
     ap.add_argument("mode", choices=["forward", "adjoint"])
     ap.add_argument("--polar", type=int, default=8, help="polar angles over the whole sphere")
     ap.add_argument("--azimuthal", type=int, default=16, help="azimuthal angles")
-    ap.add_argument("--order", type=int, default=1, help="scattering (P_N) order")
-    ap.add_argument("--tol", type=float, default=1e-7)
-    ap.add_argument("--aggregation", default="single", choices=["single", "polar", "azimuthal"])
+    ap.add_argument("--order", type=int, default=3, help="scattering (P_N) order")
+    ap.add_argument("--tol", type=float, default=1e-5)
+    ap.add_argument("--aggregation", default="polar", choices=["single", "polar", "azimuthal"])
+    ap.add_argument("--block", type=int, default=4, help="groups per downscatter groupset")
+    ap.add_argument("--wgdsa", action="store_true", help="upscatter groups: within-group DSA too")
+    ap.add_argument(
+        "--thermal-block",
+        type=int,
+        default=None,
+        help="split the upscatter groups into groupsets of this many (default: one groupset)",
+    )
     ap.add_argument("--one-groupset", action="store_true", help="all groups in one groupset")
     ap.add_argument("--no-dsa", action="store_true", help="no diffusion acceleration")
     ap.add_argument(
@@ -47,10 +60,20 @@ def main():
         help="library with upscatter dropped (runs/sn/mgxs_noup.h5), as ADVANTG does",
     )
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument(
+        "--prep", default="prep-c2", help="inputs runs/sn/<PREP>.npz (prep = PADVANTG mesh)"
+    )
+    ap.add_argument(
+        "--bench",
+        type=int,
+        default=0,
+        metavar="K",
+        help="timing only: groupsets of K groups, one sweep each, then exit",
+    )
     args = ap.parse_args()
     t0 = time.time()
 
-    p = np.load(RUNS / "sn" / "prep.npz")
+    p = np.load(RUNS / "sn" / f"{args.prep}.npz")
     num_groups = len(p["source_rate"])
     library = RUNS / "sn" / "mgxs_noup.h5" if args.no_upscatter else RUNS / "mgxs" / "mgxs.h5"
     xs = {}
@@ -68,7 +91,26 @@ def main():
     if args.no_upscatter:
         first_up = -1
     first_up = 0 if args.one_groupset else first_up
-    sets = sn.groupsets(num_groups, None if first_up < 0 else first_up, quad, tol=args.tol)
+    sets = sn.groupsets(
+        num_groups,
+        None if first_up < 0 else first_up,
+        quad,
+        tol=args.tol,
+        block=args.block,
+        thermal_block=args.thermal_block,
+        thermal_wgdsa=args.wgdsa,
+    )
+    if args.bench:
+        k = args.bench
+        sets = [
+            {
+                "groups_from_to": (g, min(g + k, num_groups) - 1),
+                "angular_quadrature": quad,
+                "inner_linear_method": "petsc_richardson",
+                "l_max_its": 1,
+            }
+            for g in range(0, num_groups, k)
+        ]
     for s in sets:
         s["angle_aggregation_type"] = args.aggregation
         if args.no_dsa:
@@ -83,6 +125,21 @@ def main():
     problem = sn.fixed_source_problem(
         mesh, xs, num_groups, sets, [source], adjoint=adjoint, verbose=args.verbose
     )
+    t_setup = time.time() - t0
+    if args.bench:
+        t1 = time.time()
+        sn.solve(problem, max_ags_iterations=1, tol=args.tol)
+        if RANK == 0:
+            # 8 PWLD nodes per hexahedral cell, per direction, per group
+            n_unknowns = p["ids"].size * 8 * args.polar * args.azimuthal
+            dt = time.time() - t1
+            print(
+                f"\nBENCH ranks={MPI.COMM_WORLD.size} groups/set={args.bench} "
+                f"agg={args.aggregation} P{args.order} dirs={args.polar * args.azimuthal}: "
+                f"setup {t_setup:.1f} s, one sweep of all {num_groups} groups {dt:.2f} s, "
+                f"{dt / (n_unknowns * num_groups) * 1e9:.2f} ns per unknown"
+            )
+        return
     balance = sn.solve(problem, tol=args.tol)
     at_src = sn.volume_integrals(problem, src_lv)
     at_tgt = sn.volume_integrals(problem, tgt_lv)
@@ -92,13 +149,14 @@ def main():
     else:
         estimate = float(np.dot(p["response"], at_tgt))
     if RANK == 0:
-        tag = "-noup" if args.no_upscatter else ""
+        tag = ("-noup" if args.no_upscatter else "") + args.prep.removeprefix("prep")
         out = RUNS / "sn" / f"{args.mode}{tag}.npz"
         np.savez(out, at_source=at_src, at_target=at_tgt, **vars(args))
         n_dir = args.polar * args.azimuthal
         print(
-            f"\n{args.mode}: {num_groups} groups, {n_dir} directions, P{args.order}, "
-            f"{len(sets)} groupsets, {MPI.COMM_WORLD.size} ranks, {time.time() - t0:.0f} s"
+            f"\n{args.mode}: {p['ids'].size} cells, {num_groups} groups, {n_dir} directions, "
+            f"P{args.order}, {len(sets)} groupsets, {MPI.COMM_WORLD.size} ranks, "
+            f"{time.time() - t0:.0f} s"
         )
         print("balance: " + ", ".join(f"{k} {v:.5g}" for k, v in balance.items()))
         print(f"U-235 fission rate density estimate: {estimate:.5e} /cm3-s")

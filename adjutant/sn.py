@@ -181,30 +181,50 @@ def groupsets(
     quadrature,
     tol: float = 1e-8,
     gmres_restart: int = 10,
+    block: int = 1,
+    aggregation: str = "polar",
+    thermal_block: int | None = None,
+    thermal_wgdsa: bool = False,
 ) -> list[dict]:
-    """One groupset per group above ``first_upscatter`` (pure downscatter: solved in order,
-    each with a small Krylov space), and one for the rest, which iterates on upscatter with
-    within-group and two-grid DSA. Fast groups get no DSA: their within-group scattering is
-    weak, and each DSA operator is a matrix the size of the mesh."""
+    """Groupsets of ``block`` groups above ``first_upscatter`` (pure downscatter: solved in
+    order), and one for the rest, which iterates on upscatter with within-group and two-grid
+    DSA. Fast groups get no DSA: their within-group scattering is weak, and each DSA operator is
+    a matrix the size of the mesh.
+
+    Speed and memory pull against each other. A sweep costs about half as much per unknown
+    with ``aggregation="polar"`` than with "single", and about half again with many groups per
+    groupset (caribu, 12 ranks: 50 ns -> 14 ns per unknown for 1 -> 41 groups, single -> polar).
+    But GMRES keeps ``gmres_restart`` + 1 vectors the size of a groupset's flux moments.
+    """
     common = {
         "angular_quadrature": quadrature,
         "inner_linear_method": "petsc_gmres",
         "l_abs_tol": tol,
         "l_max_its": 500,
         "gmres_restart_interval": gmres_restart,
-        "angle_aggregation_type": "single",
+        "angle_aggregation_type": aggregation,
     }
     split = num_groups if first_upscatter is None else first_upscatter
-    sets = [{"groups_from_to": (g, g), **common} for g in range(split)]
+    sets = [
+        {"groups_from_to": (g, min(g + block, split) - 1), **common} for g in range(0, split, block)
+    ]
     if split < num_groups:
-        sets.append(
-            {
-                "groups_from_to": (split, num_groups - 1),
-                **common,
-                "apply_wgdsa": True,
-                "apply_tgdsa": split < num_groups - 1,
-            }
-        )
+        # Upscatter groups: one groupset with two-grid DSA, or (thermal_block) groupsets of that
+        # many groups, each with within-group DSA, coupled by Gauss-Seidel across groupsets as
+        # Denovo does. The latter keeps each GMRES vector small.
+        step = thermal_block or num_groups - split
+        for g in range(split, num_groups, step):
+            last = min(g + step, num_groups) - 1
+            sets.append(
+                {
+                    "groups_from_to": (g, last),
+                    **common,
+                    # Within-group DSA builds one diffusion matrix per group (~1 GB per rank
+                    # per group on caribu's fine mesh); two-grid DSA alone is far cheaper.
+                    "apply_wgdsa": thermal_wgdsa,
+                    "apply_tgdsa": thermal_block is None and last > g,
+                }
+            )
     return sets
 
 

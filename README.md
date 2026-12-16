@@ -70,9 +70,21 @@ ruff check --fix . && ruff format .       # fix everything
   energy (41 groups), P3, 10⁷ histories. The water library is converged to ≤1%. The thin iron and
   aluminium regions are converged to 1–3% (totals) and 5–11% (main scatter-matrix entries). The
   group-collapsed response reproduces the continuous-energy answer exactly.
-- **Next:** OpenSn forward and adjoint solves with that library, checked against the
-  continuous-energy answer. Then the δR map, checked against OpenSn's
-  `CrossSectionSensitivityPostprocessor` and against direct re-solves.
+- **OpenSn forward and adjoint solves:** working, with upscatter. On caribu (PADVANTG's mesh
+  coarsened by 2, P3, 128 directions, 12 ranks) both give 5.075e8, 1.6% below OpenMC with the
+  same source emitted isotropically (5.159e8 ± 0.19%); they agree with each other to 0.01%. Each
+  takes about 2.5 minutes and 14 GB. The settings that matter: fast groups in groupsets of 4 with
+  polar angle aggregation, and the 29 upscatter groups in one groupset with two-grid DSA only
+  (within-group DSA there ran out of memory; splitting the upscatter groups converged far too
+  slowly). Without upscatter, the coarse mesh changes the answer by 0.15% from PADVANTG's mesh
+  and runs 5.5× faster.
+- **ADVANTG 3.2.1 for reference** (Denovo, PADVANTG's full mesh, 24 ranks, its own 27-group
+  library, step characteristics): with upscatter off, as PADVANTG ran it, Denovo solves in
+  17–21 s but its forward estimate is 53% high (adjoint 3% low). With upscatter on, the forward
+  solve takes 189 s and is 5% high, and the adjoint is 66% low. Not yet like for like: the meshes,
+  group structures, libraries and spatial methods all differ.
+- **Next:** the δR map, checked against OpenSn's `CrossSectionSensitivityPostprocessor` and
+  against direct re-solves.
 - **Open question: cross sections for candidate materials** (ones not in the base design). Flux
   weighting needs the material to be present. Trace amounts in the base design would give the right
   local spectrum for the total cross section, but not for the scatter matrices: those are tallied

@@ -10,9 +10,10 @@
   the multigroup run, runs/mgxs/response.npz) / target volume, over the target, so that
   sum_g q+_g integral(phi_g) is the fission rate density.
 
-Run mgxs.py first. Usage: python sn_prep.py
+Run mgxs.py first. Usage: python sn_prep.py [--coarsen N]
 """
 
+import argparse
 from pathlib import Path
 
 import model as caribu
@@ -44,8 +45,23 @@ def region_volume(x, y, z, box) -> float:
     return float(np.prod(vols))
 
 
+def coarsen(mesh, factor: int):
+    """Divide every interval count by ``factor`` (rounding up), keeping the planes."""
+    bounds, ints = mesh
+    return bounds, [-(-n // factor) for n in ints]
+
+
 def main():
-    x, y, z = sn.mesh_nodes(*MESH_X), sn.mesh_nodes(*MESH_YZ), sn.mesh_nodes(*MESH_YZ)
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--coarsen",
+        type=int,
+        default=2,
+        help="divide PADVANTG's interval counts by this; writes prep-c<N>.npz (prep.npz for 1)",
+    )
+    args = ap.parse_args()
+    mx, myz = coarsen(MESH_X, args.coarsen), coarsen(MESH_YZ, args.coarsen)
+    x, y, z = sn.mesh_nodes(*mx), sn.mesh_nodes(*myz), sn.mesh_nodes(*myz)
     ids = sn.material_ids(caribu.geometry(), x, y, z)
 
     resp = np.load(MGXS / "response.npz")
@@ -64,7 +80,7 @@ def main():
     # ADVANTG-style library without upscatter, for like-for-like comparisons.
     sn.drop_upscatter(MGXS / "mgxs.h5", OUT / "mgxs_noup.h5", names)
     np.savez(
-        OUT / "prep.npz",
+        OUT / ("prep.npz" if args.coarsen == 1 else f"prep-c{args.coarsen}.npz"),
         x=x,
         y=y,
         z=z,
