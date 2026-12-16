@@ -73,6 +73,23 @@ def main():
     ap.add_argument("--sweep-type", default="AAH", choices=["AAH", "CBC"])
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument(
+        "--save-fluxes",
+        metavar="DIR",
+        help="write angular fluxes and flux moments to DIR/<mode>_<rank> files, for dr_map.py",
+    )
+    ap.add_argument(
+        "--substitute",
+        nargs=7,
+        metavar=("MAT", "XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"),
+        help="fill the cells whose centres lie in the box with material MAT (0 = void)",
+    )
+    ap.add_argument(
+        "--density",
+        type=float,
+        default=1.0,
+        help="scale the substituted material's cross sections by this factor",
+    )
+    ap.add_argument(
         "--prep", default="prep-c2", help="inputs runs/sn/<PREP>.npz (prep = PADVANTG mesh)"
     )
     ap.add_argument(
@@ -96,7 +113,28 @@ def main():
     xs[sn.VOID].LoadFromOpenSn(str(RUNS / "sn" / "void.xs"))
 
     args.kba = args.kba or sn.kba_layout(MPI.COMM_WORLD.size)
-    mesh = sn.make_mesh(p["x"], p["y"], p["z"], p["ids"], kba=args.kba)
+    ids = p["ids"].copy()
+    if args.substitute:
+        mat, b = int(args.substitute[0]), [float(v) for v in args.substitute[1:]]
+        inside = [
+            (c > lo) & (c < hi)
+            for c, lo, hi in zip(
+                (sn.cell_centres(p[a]) for a in "xyz"), b[0::2], b[1::2], strict=True
+            )
+        ]
+        sel = np.ix_(*inside)
+        if RANK == 0:
+            print(f"substituting m{mat} in {ids[sel].size} cells (was {np.unique(ids[sel])})")
+        if mat != sn.VOID and mat not in xs:
+            raise SystemExit(f"m{mat} is not in the library")
+        if args.density != 1.0:
+            scaled = 1000 + mat  # a block id of its own
+            xs[scaled] = MultiGroupXS()
+            xs[scaled].LoadFromOpenMC(str(library), f"m{mat}", 294.0)
+            xs[scaled].Scale(args.density)
+            mat = scaled
+        ids[sel] = mat
+    mesh = sn.make_mesh(p["x"], p["y"], p["z"], ids, kba=args.kba)
     quad = GLCProductQuadrature3DXYZ(
         n_polar=args.polar, n_azimuthal=args.azimuthal, scattering_order=args.order
     )
@@ -145,6 +183,7 @@ def main():
         adjoint=adjoint,
         verbose=args.verbose,
         sweep_type=args.sweep_type,
+        save_angular_flux=bool(args.save_fluxes),
     )
     t_setup = time.time() - t0
     if args.bench:
@@ -165,6 +204,10 @@ def main():
     balance = sn.solve(problem, tol=args.tol)
     at_src = sn.volume_integrals(problem, src_lv)
     at_tgt = sn.volume_integrals(problem, tgt_lv)
+    if args.save_fluxes:
+        out_dir = Path(args.save_fluxes)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        sn.write_fluxes(problem, quad, out_dir / f"{args.mode}_")
 
     if adjoint:
         estimate = float(np.dot(p["source_density"], at_src))
@@ -172,6 +215,8 @@ def main():
         estimate = float(np.dot(p["response"], at_tgt))
     if RANK == 0:
         tag = ("-noup" if args.no_upscatter else "") + args.prep.removeprefix("prep")
+        if args.substitute:
+            tag += "-sub"
         out = RUNS / "sn" / f"{args.mode}{tag}.npz"
         np.savez(out, at_source=at_src, at_target=at_tgt, **vars(args))
         n_dir = args.polar * args.azimuthal

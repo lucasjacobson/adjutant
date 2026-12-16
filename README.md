@@ -53,12 +53,17 @@ ruff check --fix . && ruff format .       # fix everything
     `MultiGroupXS().LoadFromOpenMC(file, "m<id>", 294)`. It holds the total cross section and the
     P_N nu-scatter matrix, from which OpenSn derives absorption. Also collapses a response function
     (e.g. a reaction cross section in a detector cell) to groups.
+  - `sn.py`: OpenSn forward and adjoint solves on an ADVANTG-style Cartesian mesh, and
+    `write_fluxes`, which dumps each rank's angular fluxes and flux moments.
+  - `dr.py`: per-cell sensitivities to the total and scatter cross sections from those dumps,
+    and δR, the first-order change in the response for filling a cell with another material.
 - `problems/`: test problems, each an OpenMC model with scripts to run it; outputs go in its
   `runs/` (gitignored). Each is described in its `model.py`.
   - `caribu/`: a D-D neutron source in a water moderator, behind which a U-235 target's fission
     rate is the response. The source is made by beam-target from `source.toml`. Run with
     `bash problems/caribu/run.sh [particles] [batches] [threads]`. `mgxs.py` builds its
-    multigroup library, and `check_mgxs.py` loads it in OpenSn.
+    multigroup library, and `check_mgxs.py` loads it in OpenSn. `sn_prep.py` and `sn_solve.py`
+    run the OpenSn solves, and `dr_map.py` makes the δR map from them.
 - `local/`: gitignored scratch space. Code in it can `import adjutant`.
 
 ## Status
@@ -94,8 +99,27 @@ ruff check --fix . && ruff format .       # fix everything
   cells × groups per groupset × flux moments (12.9 GB on the coarse mesh at P3, 5.3 GB at P1),
   where Denovo needs a few GB. The coarse mesh, which barely changes OpenSn's answer, is the
   comparison mesh.
-- **Next:** the δR map, checked against OpenSn's `CrossSectionSensitivityPostprocessor` and
-  against direct re-solves.
+- **δR map:** working, for the materials in the library (Al, Fe, water) and void. With
+  `--save-fluxes` the forward and adjoint solves take about 2 minutes each and 19 GB, and write
+  13 GB of angular fluxes. `dr_map.py` then computes δR for every cell and material in 68 s.
+  Checks:
+  - The per-cell sensitivity to the total cross section matches OpenSn's
+    `CrossSectionSensitivityPostprocessor` to 1e-14, from one cell up to the whole problem.
+  - Scaling one water cell's cross sections by ±5% and re-solving at 1e-7 gives a derivative of
+    9.14e6; the first-order prediction is 9.12e6 (0.2%).
+  - Whole-cell swaps are past first order. For water, δR is a small difference between the
+    removal and in-scatter terms (−6.45e8 and +6.54e8 per unit density in that cell), which a
+    different material changes a lot:
+
+    | Swap one cell (re-solved at 1e-7) | First-order δR | Re-solve |
+    | --- | --- | --- |
+    | water → iron, moderator on the beam axis | −7.9% | −5.7% |
+    | water → void, same cell | −1.8% | −0.9% |
+    | iron window → water, on the axis | +0.18% | +0.38% |
+
+    So the map ranks cells and materials and gives the direction of change, as a gradient, but
+    not the size of a whole-cell swap. PADVANTG's δR had the same limitation.
+- **Next:** cross sections for the candidate materials, so the map covers all 16.
 - **Open question: cross sections for candidate materials** (ones not in the base design). Flux
   weighting needs the material to be present. Trace amounts in the base design would give the right
   local spectrum for the total cross section, but not for the scatter matrices: those are tallied

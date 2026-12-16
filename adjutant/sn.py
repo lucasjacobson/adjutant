@@ -268,8 +268,13 @@ def fixed_source_problem(
     adjoint: bool = False,
     verbose: bool = False,
     sweep_type: str = "AAH",
+    save_angular_flux: bool = False,
 ):
-    """A steady fixed-source DiscreteOrdinatesProblem with vacuum boundaries everywhere."""
+    """A steady fixed-source DiscreteOrdinatesProblem with vacuum boundaries everywhere.
+
+    ``save_angular_flux`` keeps the angular flux (cells x 8 x directions x groups doubles), which
+    ``write_fluxes`` needs.
+    """
     from pyopensn.solver import DiscreteOrdinatesProblem
 
     return DiscreteOrdinatesProblem(
@@ -283,6 +288,7 @@ def fixed_source_problem(
             "adjoint": adjoint,
             "verbose_inner_iterations": verbose,
             "verbose_outer_iterations": verbose,
+            "save_angular_flux": save_angular_flux,
         },
     )
 
@@ -315,3 +321,20 @@ def volume_integrals(problem, logical_volume) -> np.ndarray:
         interp.Execute()
         out.append(interp.GetValue())
     return np.array(out)
+
+
+def write_fluxes(problem, quadrature, prefix: str | Path) -> None:
+    """Write this rank's angular fluxes and flux moments, for adjutant.dr.
+
+    ``<prefix><rank>.h5`` is OpenSn's angular-flux file (needs ``save_angular_flux``): node
+    coordinates, then per groupset the directions, weights and values (node > direction > group).
+    ``<prefix>phi<rank>.npz`` holds the flux moments, local node > moment > group, and the
+    Legendre order of each moment. An adjoint problem writes the physically oriented adjoint.
+    """
+    from mpi4py import MPI
+
+    rank = MPI.COMM_WORLD.rank
+    problem.WriteAngularFluxes(str(prefix))
+    phi = np.array(problem.GetPhiNewLocal(), dtype=float)
+    ell = [h.ell for h in quadrature.GetMomentToHarmonicsIndexMap()]
+    np.savez(f"{prefix}phi{rank}.npz", phi=phi, ell=np.array(ell))
