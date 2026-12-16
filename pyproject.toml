@@ -1,10 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adjutant"
+version = "0.1.0"
+description = "Adjoint-based material sensitivity maps (dR) for radiation transport, with OpenMC and OpenSn"
+readme = "README.md"
+license = "MIT"
+# OpenMC's venv, which runs this code, is Python 3.14; keep it valid from 3.12 up.
+requires-python = ">=3.12"
+# openmc and pyopensn come from the /opt/software modules (see env.sh), not from PyPI.
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["adjutant*"]
+
 [tool.ruff]
 line-length = 100
-# OpenMC's venv (which runs these scripts) is Python 3.14; keep the code valid from 3.12 up.
-target-version = "py312"
-# The scripts import each other (e.g. build_problem1, mcnp_cards) as first-party modules.
-src = ["scripts"]
-extend-exclude = [".pydeps"]
+# local/ holds untracked, problem-specific work (see README).
+extend-exclude = [".pydeps", "local"]
 
 [tool.ruff.lint]
 select = [
@@ -15,6 +30,9 @@ select = [
   "UP",  # pyupgrade
   "B",   # flake8-bugbear
 ]
+
+[tool.ruff.lint.isort]
+known-first-party = ["adjutant"]
 
 [tool.ruff.format]
 quote-style = "double"

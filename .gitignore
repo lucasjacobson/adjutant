@@ -1,10 +1,10 @@
 # Project-local Python packages (installed with pip --target)
 .pydeps/
 __pycache__/
+*.egg-info/
 
-# MCNP inputs and everything derived from them (third-party copyright; see problem-1/README.md)
-problem-*/mcnp/
-problem-*/openmc/
+# Untracked, problem-specific work: test problems, third-party inputs, run outputs
+local/
 
 # Run outputs
 *.h5
