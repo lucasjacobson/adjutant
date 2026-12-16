@@ -3,6 +3,7 @@
 Usage: python flatten_mcnp.py <problem_dir> [output_name]
 Writes <problem_dir>/<output_name> (default mcnp_full.i).
 """
+
 import sys
 from pathlib import Path
 

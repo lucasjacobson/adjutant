@@ -1,4 +1,5 @@
 """Minimal MCNP data-card reader: enough to pull si/sp/ds cards out of a source file."""
+
 import re
 from pathlib import Path
 

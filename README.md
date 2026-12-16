@@ -27,6 +27,19 @@ source env.sh
 pip install --no-deps --target .pydeps "git+https://github.com/openmc-dev/openmc_mcnp_adapter.git"
 ```
 
+## Code style
+
+Python is formatted and linted with [ruff](https://docs.astral.sh/ruff/) 0.17.7; settings are in
+`pyproject.toml`. CI (`.github/workflows/ruff.yml`) fails on any `ruff check` or
+`ruff format --check` error. To get the same check locally before each commit:
+
+```bash
+source env.sh
+pip install --upgrade --no-deps --target .pydeps ruff==0.17.7
+git config core.hooksPath .githooks       # once per clone
+ruff check --fix . && ruff format .       # fix everything
+```
+
 ## Layout
 
 - `scripts/`

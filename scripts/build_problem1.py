@@ -11,6 +11,7 @@ Starts from the openmc_mcnp_adapter conversion of mcnp_full.i, then:
 
 Usage: python build_problem1.py [--particles N] [--batches B] [--outdir DIR]
 """
+
 import argparse
 import math
 from pathlib import Path
@@ -19,16 +20,16 @@ import numpy as np
 import openmc
 import openmc.data
 
-from mcnp_cards import read_cards, dist
+from mcnp_cards import dist, read_cards
 
 ROOT = Path(__file__).resolve().parents[1]
 P1 = ROOT / "problem-1"
 
 # Physical constants for the MCNP fm204 multiplier (see mcnp_tallies.txt)
-SOURCE_STRENGTH = 1e11          # n/s
-FM204 = 4.89368e9               # S * 1e-24 * rho * NA / A for U-235
+SOURCE_STRENGTH = 1e11  # n/s
+FM204 = 4.89368e9  # S * 1e-24 * rho * NA / A for U-235
 TALLY_CELL = 131
-TALLY_CELL_VOLUME = 0.5 * 10.0 * 10.0   # rpp 7.4..7.9 x -5..5 x -5..5
+TALLY_CELL_VOLUME = 0.5 * 10.0 * 10.0  # rpp 7.4..7.9 x -5..5 x -5..5
 
 
 def build_source(src_file: Path, disk_cell: openmc.Cell) -> list[openmc.IndependentSource]:
@@ -65,10 +66,15 @@ def build_source(src_file: Path, disk_cell: openmc.Cell) -> list[openmc.Independ
             reference_uvw=(1.0, 0.0, 0.0),
             reference_vwu=(0.0, 1.0, 0.0),  # azimuth reference; any direction not along +x
         )
-        sources.append(openmc.IndependentSource(
-            space=box, angle=angle, energy=energy, strength=p,
-            constraints={"domains": [disk_cell]},
-        ))
+        sources.append(
+            openmc.IndependentSource(
+                space=box,
+                angle=angle,
+                energy=energy,
+                strength=p,
+                constraints={"domains": [disk_cell]},
+            )
+        )
     return sources
 
 
@@ -138,8 +144,10 @@ def main():
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
     model.export_to_model_xml(out / "model.xml")
-    print(f"wrote {out / 'model.xml'}: {len(s.source)} source terms, "
-          f"{args.particles} x {args.batches} particles")
+    print(
+        f"wrote {out / 'model.xml'}: {len(s.source)} source terms, "
+        f"{args.particles} x {args.batches} particles"
+    )
 
 
 if __name__ == "__main__":

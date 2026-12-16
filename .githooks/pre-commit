@@ -1,0 +1,29 @@
+#!/bin/bash
+# Refuse commits whose Python files fail `ruff check` or `ruff format --check`.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+ruff="$root/.pydeps/bin/ruff"
+if [ ! -x "$ruff" ]; then
+    ruff="$(command -v ruff || true)"
+fi
+if [ -z "$ruff" ]; then
+    echo "pre-commit: ruff not found. Install it with:" >&2
+    echo "  source env.sh && pip install --upgrade --no-deps --target .pydeps ruff==0.17.7" >&2
+    exit 1
+fi
+
+# Staged Python files (added, copied, modified, renamed)
+mapfile -t files < <(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+[ ${#files[@]} -eq 0 ] && exit 0
+
+cd "$root"
+status=0
+"$ruff" check --no-fix -- "${files[@]}" || status=1
+"$ruff" format --check -- "${files[@]}" || status=1
+if [ $status -ne 0 ]; then
+    echo >&2
+    echo "pre-commit: fix with  ruff check --fix . && ruff format .  then re-stage." >&2
+fi
+exit $status

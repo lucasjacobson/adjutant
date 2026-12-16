@@ -1,0 +1,20 @@
+[tool.ruff]
+line-length = 100
+# OpenMC's venv (which runs these scripts) is Python 3.14; keep the code valid from 3.12 up.
+target-version = "py312"
+# The scripts import each other (e.g. build_problem1, mcnp_cards) as first-party modules.
+src = ["scripts"]
+extend-exclude = [".pydeps"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # import sorting
+  "UP",  # pyupgrade
+  "B",   # flake8-bugbear
+]
+
+[tool.ruff.format]
+quote-style = "double"
