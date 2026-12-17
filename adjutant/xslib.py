@@ -210,6 +210,9 @@ def build(
     model.settings.source = sources
     model.settings.temperature = {"default": ROOM_TEMPERATURE, "method": "interpolation"}
     model.settings.output = {"tallies": False}  # tallies.out would be gigabytes
+    # No fission secondaries: they would add fission-spectrum flux to fissile entries' fast
+    # groups (and a dense fissile sphere could multiply). Fission counts as absorption.
+    model.settings.create_fission_neutrons = False
 
     cell_filter = openmc.CellFilter(cells)
     e_filter = openmc.EnergyFilter(edges)
@@ -272,9 +275,12 @@ def build(
             grp.create_dataset("rung", data=rung)
             grp.create_dataset("total", data=total)
             grp.create_dataset("absorption", data=absorption)
-            grp.create_dataset("scatter", data=scatter)  # [ℓ][from][to]
+            packed = {"compression": "gzip", "shuffle": True}
+            grp.create_dataset("scatter", data=scatter, **packed)  # [ℓ][from][to]
             grp.create_dataset("rel_std_total", data=rel["total"])
-            grp.create_dataset("rel_std_scatter", data=np.nan_to_num(rel["scatter"]))
+            grp.create_dataset(
+                "rel_std_scatter", data=np.nan_to_num(rel["scatter"]).astype(np.float32), **packed
+            )
 
 
 def load(path: str | Path, names: Iterable[str] | None = None) -> dict:
@@ -413,3 +419,87 @@ def write_openmc(
             sd.create_dataset("g_max", data=g_max)
             sd.create_dataset("scatter_matrix", data=np.concatenate(flat))
             sd.create_dataset("multiplicity_matrix", data=np.ones(int((g_max - g_min + 1).sum())))
+
+
+def all_entries() -> dict[str, openmc.Material]:
+    """An entry for every neutron nuclide in the cross section library, and for every nuclide an
+    S(α,β) table applies to, bound by that table ("H1:c_H_in_H2O")."""
+    import h5py
+
+    library = openmc.data.DataLibrary.from_xml(openmc.config["cross_sections"])
+    nuclides = sorted(
+        n for d in library.libraries if d["type"] == "neutron" for n in d["materials"]
+    )
+    out = {n: nuclide_entry(n) for n in nuclides}
+    for d in library.libraries:
+        if d["type"] != "thermal":
+            continue
+        for table in d["materials"]:
+            with h5py.File(d["path"], "r") as f:
+                applies = [
+                    n.decode() if isinstance(n, bytes) else n for n in f[table].attrs["nuclides"]
+                ]
+            for nuc in applies:
+                if nuc in out:
+                    out[f"{nuc}:{table}"] = nuclide_entry(nuc, table)
+    return out
+
+
+def build_all(
+    out_dir: str | Path,
+    edges: Sequence[float],
+    entries: Mapping[str, openmc.Material] | None = None,
+    batch: int = 25,
+    **kwargs,
+) -> Path:
+    """Build ``entries`` (default ``all_entries()``) in batches of ``batch``, each written to
+    ``out_dir/parts/part-NNN.h5``; batches whose part exists are skipped, so an interrupted build
+    resumes. Then merges the parts into ``out_dir/xslib.h5``. ``kwargs`` go to ``build``."""
+    import shutil
+    import time
+
+    import h5py
+
+    out_dir = Path(out_dir)
+    parts = out_dir / "parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    entries = dict(all_entries() if entries is None else entries)
+    names = list(entries)
+    chunks = [names[i : i + batch] for i in range(0, len(names), batch)]
+    t_start, done_here, failed = time.time(), 0, []
+    for i, chunk in enumerate(chunks):
+        part = parts / f"part-{i:03d}.h5"
+        if part.exists():
+            continue
+        print(f"=== batch {i + 1}/{len(chunks)}: {chunk[0]} .. {chunk[-1]}", flush=True)
+        work = out_dir / "work"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        try:
+            build({n: entries[n] for n in chunk}, edges, work / "part.h5", cwd=work, **kwargs)
+        except Exception as err:  # noqa: BLE001 - keep going; report at the end
+            print(f"batch {i + 1} FAILED: {err!r}", flush=True)
+            failed.append(i)
+            continue
+        shutil.move(str(work / "part.h5"), part)
+        shutil.rmtree(work, ignore_errors=True)
+        done_here += 1
+        left = sum(not (parts / f"part-{j:03d}.h5").exists() for j in range(len(chunks)))
+        per = (time.time() - t_start) / done_here
+        print(
+            f"=== batch {i + 1} done; {left} left, about {left * per / 3600:.1f} h to go",
+            flush=True,
+        )
+    if failed:
+        raise RuntimeError(f"batches {[f + 1 for f in failed]} failed; rerun to retry them")
+    merged = out_dir / "xslib.h5"
+    with h5py.File(merged, "w") as out:
+        for i in range(len(chunks)):
+            with h5py.File(parts / f"part-{i:03d}.h5", "r") as f:
+                if i == 0:
+                    for k, v in f.attrs.items():
+                        out.attrs[k] = v
+                for name in f:
+                    f.copy(f[name], out, name=name)
+    print(f"merged {len(names)} entries into {merged}", flush=True)
+    return merged

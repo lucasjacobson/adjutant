@@ -63,7 +63,15 @@ ruff check --fix . && ruff format .       # fix everything
     (SCALE-252 plus SCALE-44's edges) and P5 from a ladder of spheres a factor 10 apart in
     density, each group taken from the densest sphere at most one mean free path thick in it, so
     strong absorbers and thin gases get collisions in every group. `write_openmc` writes the
-    mixed cross sections for OpenSn (`sn_solve.py --library`).
+    mixed cross sections for OpenSn (`sn_solve.py --library`). `build_all`
+    (`scripts/build_xslib.py`) builds every nuclide in resumable batches.
+  - `njoylib.py`: the same per-nuclide library made with NJOY from ENDF-6 evaluations, as SCALE's
+    and ADVANTG's are (RECONR, BROADR, THERMR free gas and S(α,β), GROUPR with IWT=4 at P5): no
+    statistical noise, and total and elastic at 9 background cross sections for Bondarenko
+    self-shielding. Below the thermal cutoff (4.75 eV, or the table's limit) the thermal matrices
+    replace the static elastic one. Bound entries use their table's temperature nearest 293.6 K.
+    `scripts/build_njoylib.py ENDF_DIR OUT_DIR` builds every nuclide and bound form in parallel;
+    the result is read with `xslib.load` and mixed with `xslib.material_xs`.
   - `sn.py`: OpenSn forward and adjoint solves on an ADVANTG-style Cartesian mesh, and
     `write_fluxes`, which dumps each rank's angular fluxes and flux moments.
   - `dr.py`: per-cell sensitivities to the total and scatter cross sections from those dumps,
@@ -171,8 +179,15 @@ ruff check --fix . && ruff format .       # fix everything
   library gives 5.293e8, +2.6% on OpenMC, against -1.7% with the problem-weighted library and
   +1.9% for ADVANTG with its own. The main difference is probably iron's self-shielding: its
   total in the 25-100 keV group is 42% above the problem-weighted value.
-- **Next:** build the per-nuclide library for every nuclide (about 570 entries, a few hours,
-  once) and make it the default for δR and the solves.
+- **NJOY library** (`njoylib.py`), from ENDF/B-VIII.0 (the VIII.1 ENDF files are not on this
+  machine yet): all 628 entries (556 nuclides, 72 bound) in about 11 minutes on 20 cores, 267 MB.
+  It replaces the Monte Carlo build, whose spheres, one mean free path thick on average, shield
+  resonance peaks: Gd-157's resonance groups come out half the NJOY value, an iron window group
+  a third low. Against the Monte Carlo entries elsewhere: medians 0.00-0.13%. Caribu with it,
+  infinite dilution: 5.200e8, +0.8% on OpenMC (VIII.1), the closest of the libraries tried.
+- **Next:** Bondarenko self-shielding when mixing (iron's 25-100 keV total is still 55% above
+  the problem-weighted value); rebuild from ENDF/B-VIII.1; make the NJOY library the default
+  for δR and the solves.
 
 ## Notes carried over from PADVANTG
 
