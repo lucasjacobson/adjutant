@@ -1,0 +1,346 @@
+"""Pictures of how a design.py run changed the geometry.
+
+Writes runs/design/<name>/plots/:
+  fractions-xy.png   each material's volume fraction on the z = 0 mid-plane (one column per
+                     material, one row per iteration), on one sequential ramp
+  mix-xy.png         the same slices with each cell's materials blended into one colour
+                     (void white), one panel per iteration
+  mix-xz.png         as mix-xy.png, on the y = 0 mid-plane
+  volumes.png        net volume of each material against iteration, with the response
+  mix-xy.gif         mix-xy for every iteration, as an animation
+
+Usage: python plot_design.py [--name loop] [--prep prep-c2] [--iterations 0 3 9 18 27 36]
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from matplotlib.animation import FuncAnimation, PillowWriter  # noqa: E402
+from matplotlib.colors import LinearSegmentedColormap, to_rgb  # noqa: E402
+from matplotlib.patches import Patch, Rectangle  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+RUNS = HERE / "runs"
+
+# Candidate ids as design.py orders them (sorted), and the short names used here.
+NAMES = {
+    0: "void",
+    4: "air",
+    13: "Al",
+    25: "Be",
+    27: "BeO",
+    41: "B",
+    69: "graphite",
+    109: "concrete",
+    112: "Cu",
+    144: "Gd",
+    172: "Fe",
+    274: "borated PE",
+    275: "PE",
+    391: "D2O",
+    392: "H2O",
+    406: "Zircaloy",
+}
+# Fixed categorical slots (validated default palette), assigned by material, not by rank.
+SLOTS = {
+    392: "#257de0",  # H2O, blue
+    27: "#f47230",  # BeO, orange
+    275: "#00b894",  # PE, aqua
+    25: "#f2a600",  # Be, yellow
+    69: "#ee7fac",  # graphite, magenta
+    391: "#008a17",  # D2O, green
+    172: "#6a4ce2",  # Fe, violet
+    13: "#ec4647",  # Al, red
+}
+OTHER = "#9c9c9c"  # any candidate outside the eight slots
+RAMP = LinearSegmentedColormap.from_list(
+    "blue", ["#ffffff", "#cce3fd", "#84b9f3", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+)
+TEXT = "#191919"
+TEXT2 = "#666666"
+plt.rcParams.update(
+    {
+        "font.size": 9,
+        "text.color": TEXT,
+        "axes.labelcolor": TEXT2,
+        "axes.edgecolor": "#cccccc",
+        "xtick.color": TEXT2,
+        "ytick.color": TEXT2,
+        "figure.facecolor": "white",
+    }
+)
+
+
+def boxes(ax, p, plane, labels=True):
+    """Outline the beam-target source and the U-235 target on a slice."""
+    a, b = {"xy": (0, 2), "xz": (0, 4)}[plane]
+    for key, label in (("source_box", "source"), ("target_box", "target")):
+        bx = p[key]
+        ax.add_patch(
+            Rectangle(
+                (bx[a], bx[b]),
+                bx[a + 1] - bx[a],
+                bx[b + 1] - bx[b],
+                fill=False,
+                ec=TEXT,
+                lw=0.8,
+            )
+        )
+        if not labels:
+            continue
+        ax.annotate(
+            label,
+            (bx[a] + (bx[a + 1] - bx[a]) / 2, bx[b + 1]),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=7,
+            color=TEXT,
+        )
+
+
+def spread(ys, gap):
+    """Label positions at least gap apart, each run of crowded labels centred on its values."""
+    groups = [[y] for y in ys]
+    merged = True
+    while merged:
+        merged = False
+        placed = []
+        for g in groups:
+            if placed:
+                prev = placed[-1]
+                top = np.mean(prev) + (len(prev) - 1) * gap / 2
+                bottom = np.mean(g) - (len(g) - 1) * gap / 2
+                if bottom - top < gap:
+                    placed[-1] = prev + g
+                    merged = True
+                    continue
+            placed.append(g)
+        groups = placed
+    out = []
+    for g in groups:
+        out += list(np.mean(g) + (np.arange(len(g)) - (len(g) - 1) / 2) * gap)
+    return out
+
+
+def slice_of(frac, p, plane):
+    """Fractions on the mid-plane cell layer: [i, j, candidate] and the two edge arrays."""
+    if plane == "xy":
+        k = np.searchsorted(p["z"], 0.0) - 1
+        return frac[:, :, k, :], p["x"], p["y"]
+    k = np.searchsorted(p["y"], 0.0) - 1
+    return frac[:, k, :, :], p["x"], p["z"]
+
+
+def blend(f2d, candidates):
+    """Cell colours: fraction-weighted mix of the material colours, void (and leftover) white."""
+    rgb = np.ones(f2d.shape[:2] + (3,))
+    for c, cid in enumerate(candidates):
+        if cid == 0:
+            continue
+        col = np.array(to_rgb(SLOTS.get(cid, OTHER)))
+        rgb += f2d[..., c, None] * (col - 1.0)
+    return np.clip(rgb, 0, 1)
+
+
+def setup(ax, e1, e2, plane):
+    ax.set_xlim(e1[0], e1[-1])
+    ax.set_ylim(e2[0], e2[-1])
+    ax.set_aspect("equal")
+    ax.tick_params(length=2, labelsize=7)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--name", default="loop")
+    ap.add_argument("--prep", default="prep-c2")
+    ap.add_argument("--iterations", type=int, nargs="+", default=[0, 3, 9, 18, 27, 36])
+    args = ap.parse_args()
+
+    run = RUNS / "design" / args.name
+    out = run / "plots"
+    out.mkdir(exist_ok=True)
+    p = np.load(RUNS / "sn" / f"{args.prep}.npz")
+    history = json.loads((run / "history.json").read_text())
+    r0 = history[0]["response"]
+    gain = {h["iteration"]: h["response"] / r0 for h in history}
+    last = max(gain)
+    fracs = {i: np.load(run / f"iter-{i:02d}-frac.npy") for i in range(last + 1)}
+    candidates = sorted(NAMES)
+    assert fracs[0].shape[-1] == len(candidates)
+    vol = np.einsum("i,j,k->ijk", *(np.diff(p[a]) for a in "xyz"))
+    volumes = np.array([np.einsum("ijk,ijkc->c", vol, fracs[i]) for i in range(last + 1)])
+    used = [
+        c
+        for c, cid in enumerate(candidates)
+        if cid != 0 and (volumes[:, c] > 1.0).any() and cid != 501
+    ]
+    used.sort(key=lambda c: -volumes[-1, c])
+    its = [i for i in args.iterations if i <= last]
+
+    # 1. Fraction of each material, rows = iterations, columns = materials.
+    fig, axs = plt.subplots(
+        len(its),
+        len(used),
+        figsize=(1.55 * len(used) + 0.8, 1.6 * len(its) + 0.6),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    for r, it in enumerate(its):
+        f2d, e1, e2 = slice_of(fracs[it], p, "xy")
+        for c_i, c in enumerate(used):
+            ax = axs[r, c_i]
+            im = ax.pcolormesh(e1, e2, f2d[..., c].T, cmap=RAMP, vmin=0, vmax=1, rasterized=True)
+            boxes(ax, p, "xy", labels=False)
+            setup(ax, e1, e2, "xy")
+            if r == 0:
+                ax.set_title(NAMES[candidates[c]], fontsize=9)
+            if c_i == 0:
+                ax.set_ylabel(f"iteration {it}\nR x{gain[it]:.1f}\ny [cm]", fontsize=8)
+            if r == len(its) - 1:
+                ax.set_xlabel("x [cm]")
+    cb = fig.colorbar(im, ax=axs, shrink=0.4, pad=0.01, aspect=30)
+    cb.set_label("volume fraction")
+    cb.outline.set_visible(False)
+    fig.suptitle(
+        "Volume fraction of each material on the z = 0 mid-plane (beam along +x; outlines:"
+        " source left, target right)",
+        x=0.01,
+        ha="left",
+        fontsize=11,
+    )
+    fig.savefig(out / "fractions-xy.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # 2. Blended material map per iteration, both mid-planes.
+    legend = [
+        Patch(fc=SLOTS.get(candidates[c], OTHER), ec="none", label=NAMES[candidates[c]])
+        for c in used
+    ] + [Patch(fc="white", ec="#cccccc", label="void")]
+    for plane in ("xy", "xz"):
+        n = len(its)
+        cols = min(n, 3)
+        rows = -(-n // cols)
+        fig, axs = plt.subplots(
+            rows, cols, figsize=(3.3 * cols, 3.3 * rows + 0.6), sharex=True, sharey=True
+        )
+        axs = np.atleast_1d(axs).ravel()
+        for ax, it in zip(axs, its, strict=False):
+            f2d, e1, e2 = slice_of(fracs[it], p, plane)
+            ax.pcolormesh(e1, e2, blend(f2d, candidates).transpose(1, 0, 2), rasterized=True)
+            boxes(ax, p, plane)
+            setup(ax, e1, e2, plane)
+            ax.set_title(f"iteration {it}: R x{gain[it]:.1f}", fontsize=9, loc="left")
+        for ax in axs[n:]:
+            ax.set_visible(False)
+        for ax in axs[:n:cols]:
+            ax.set_ylabel(f"{plane[1]} [cm]")
+        for ax in axs[max(0, n - cols) : n]:
+            ax.set_xlabel("x [cm]")
+        fig.legend(
+            handles=legend,
+            loc="lower center",
+            ncol=len(legend),
+            frameon=False,
+            bbox_to_anchor=(0.5, -0.02),
+        )
+        other = "z" if plane == "xy" else "y"
+        fig.suptitle(
+            f"Material mix on the {other} = 0 mid-plane; colours blend by volume fraction",
+            x=0.01,
+            ha="left",
+            fontsize=11,
+        )
+        fig.tight_layout(rect=(0, 0.04, 1, 1))
+        fig.savefig(out / f"mix-{plane}.png", dpi=150, bbox_inches="tight")
+        plt.close(fig)
+
+    # 3. Volumes against iteration, response on its own panel (no second y axis).
+    fig, (a1, a2) = plt.subplots(
+        2, 1, figsize=(7.5, 6), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]}
+    )
+    itx = np.arange(last + 1)
+    change = volumes - volumes[0]
+    void_c = candidates.index(0)
+    lines = [(void_c, "void", "#666666")] + [
+        (c, NAMES[candidates[c]], SLOTS.get(candidates[c], OTHER)) for c in used
+    ]
+    for c, _label, col in lines:
+        a1.plot(itx, change[:, c], color=col, lw=2, ls="--" if c == void_c else "-")
+    ends = sorted(lines, key=lambda t: change[-1, t[0]])
+    ys = spread([change[-1, c] for c, _, _ in ends], 0.04 * (change.max() - change.min()))
+    for (c, label, col), y in zip(ends, ys, strict=True):
+        a1.annotate(
+            label,
+            (last, change[-1, c]),
+            xytext=(last + 0.8, y),
+            va="center",
+            fontsize=8,
+            color=TEXT,
+            arrowprops={"arrowstyle": "-", "color": col, "lw": 0.8},
+        )
+    a1.axhline(0, color="#cccccc", lw=0.8)
+    a1.set_ylabel("net volume change [cm³]")
+    a1.set_xlim(0, last + 5)
+    a1.grid(axis="y", color="#eeeeee", lw=0.6)
+    a1.spines[["top", "right"]].set_visible(False)
+    a2.plot(itx, [gain[i] for i in itx], color="#257de0", lw=2)
+    a2.set_ylabel("response, x start")
+    a2.set_xlabel("iteration")
+    a2.grid(axis="y", color="#eeeeee", lw=0.6)
+    a2.spines[["top", "right"]].set_visible(False)
+    a2.annotate(
+        f"x{gain[last]:.1f}",
+        (last, gain[last]),
+        xytext=(4, 0),
+        textcoords="offset points",
+        va="center",
+        fontsize=8,
+    )
+    fig.suptitle(
+        "Material volume moved by the design loop, and the response it bought",
+        x=0.01,
+        ha="left",
+        fontsize=11,
+    )
+    fig.tight_layout()
+    fig.savefig(out / "volumes.png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # 4. Animation of the blended x-y slice through every iteration.
+    fig, ax = plt.subplots(figsize=(5.2, 5.6))
+    f2d, e1, e2 = slice_of(fracs[0], p, "xy")
+    mesh = ax.pcolormesh(e1, e2, blend(f2d, candidates).transpose(1, 0, 2))
+    boxes(ax, p, "xy")
+    setup(ax, e1, e2, "xy")
+    ax.set_xlabel("x [cm]")
+    ax.set_ylabel("y [cm]")
+    title = ax.set_title("", loc="left", fontsize=10)
+    fig.legend(handles=legend, loc="lower center", ncol=5, frameon=False, fontsize=8)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+
+    def frame(i):
+        f, _, _ = slice_of(fracs[i], p, "xy")
+        mesh.set_array(blend(f, candidates).transpose(1, 0, 2))
+        title.set_text(f"z = 0 mid-plane, iteration {i}: R x{gain[i]:.1f}")
+        return mesh, title
+
+    frames = list(range(last + 1)) + [last] * 8
+    FuncAnimation(fig, frame, frames=frames, blit=False).save(
+        out / "mix-xy.gif", writer=PillowWriter(fps=4), dpi=110
+    )
+    plt.close(fig)
+    print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()
