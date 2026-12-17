@@ -61,6 +61,9 @@ ruff check --fix . && ruff format .       # fix everything
     `write_fluxes`, which dumps each rank's angular fluxes and flux moments.
   - `dr.py`: per-cell sensitivities to the total and scatter cross sections from those dumps,
     and δR, the first-order change in the response for filling a cell with another material.
+  - `advantg.py`: the same sensitivities from an ADVANTG run instead (Denovo's angular fluxes,
+    written with `denovo_write_angular_flux true`), with ADVANTG's own working library (GIP) as
+    Denovo used it, so `dr.py` makes a δR map from either solver.
 - `problems/`: test problems, each an OpenMC model with scripts to run it; outputs go in its
   `runs/` (gitignored). Each is described in its `model.py`.
   - `caribu/`: a D-D neutron source in a water moderator, behind which a U-235 target's fission
@@ -68,7 +71,8 @@ ruff check --fix . && ruff format .       # fix everything
     `bash problems/caribu/run.sh [particles] [batches] [threads]`. `mgxs.py` builds its
     multigroup library, and `check_mgxs.py` loads it in OpenSn. `generic_mgxs.py` builds the
     generic library of all the candidate materials (`--only ID` rebuilds one). `sn_prep.py` and
-    `sn_solve.py` run the OpenSn solves, and `dr_map.py` makes the δR map from them.
+    `sn_solve.py` run the OpenSn solves, and `dr_map.py` makes the δR map from them, or
+    from an ADVANTG run with `--solver advantg`.
 - `local/`: gitignored scratch space. Code in it can `import adjutant`.
 
 ## Status
@@ -137,6 +141,19 @@ ruff check --fix . && ruff format .       # fix everything
   the void just behind the target: polyethylene +28% per cell, water +21%, iron +8%. Strong
   absorbers are far past first order (gadolinium in the moderator: -35,000%, an impossible
   number), so for them the map gives the sign and the ranking only.
+- **δR map from ADVANTG** (`dr_map.py RUN --solver advantg`, 30 s, 2 GB), on the coarse-mesh
+  ADVANTG run with upscatter: Denovo's step-characteristics fluxes, one value per cell, its
+  27 groups, P3 and its library, which holds every candidate. Its forward response is 5.28e8
+  (+4% on OpenSn). The best and worst cells are the same as OpenSn's, the rank correlation over
+  cells is 0.63-0.95 per candidate and signs agree in 73-100% of significant cells. Near the
+  target the sizes agree too (polyethylene behind it +6.7% against +8.0%, water +5.5% against
+  +5.8%), but in the moderator ADVANTG's δR is 3-4x smaller, as is the summed sensitivity to
+  the total cross section (-10.8 R against -45.4 R): its adjoint estimate is 0.28 of its forward
+  one, so its importance falls off too fast away from the target. Conventions, found from the
+  files: Denovo stores the adjoint physically oriented on a reversed quadrature, GIP moments
+  include 2ℓ+1, and ADVANTG's adjoint source leaves out the tally's 1/volume. Denovo's
+  `diagonal` transport correction is taken to be the usual one (σs,P4 within-group taken off
+  the total and the within-group moments); leaving it out moves δR by under 0.3%.
 - **Next:** let a material be concentrated above full density in the generic library (air).
 
 ## Notes carried over from PADVANTG

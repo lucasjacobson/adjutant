@@ -130,6 +130,9 @@ def sensitivities(
       ``phi_adj``  adjoint flux moments, same layout
       ``ell``      Legendre order of each moment
       ``volume``   cell volumes [ix, iy, iz]
+      ``mass``     the mass matrix of the unit cell, in corner order
+
+    adjutant.advantg.sensitivities returns the same for a Denovo solution (one node per cell).
     """
     mass = pwld_hex_mass()
     centres = [0.5 * (n[1:] + n[:-1]) for n in (x, y, z)]
@@ -174,7 +177,14 @@ def sensitivities(
         phi_adj[idx] = _take_corners(ph_a.reshape(n_cells, 8, n_mom, groups), order)
     if not seen.all():
         raise ValueError(f"{(~seen).sum()} mesh cells missing from the flux files")
-    return {"total": total, "phi": phi, "phi_adj": phi_adj, "ell": ell, "volume": volume}
+    return {
+        "total": total,
+        "phi": phi,
+        "phi_adj": phi_adj,
+        "ell": ell,
+        "volume": volume,
+        "mass": mass,
+    }
 
 
 def scatter_sensitivity(sens: Mapping[str, np.ndarray], mask: np.ndarray, d_scatter: np.ndarray):
@@ -184,7 +194,7 @@ def scatter_sensitivity(sens: Mapping[str, np.ndarray], mask: np.ndarray, d_scat
     """
     ell = sens["ell"]
     phf, pha = sens["phi"][mask], sens["phi_adj"][mask]
-    mass = pwld_hex_mass()
+    mass = sens["mass"]
     out = np.zeros(phf.shape[0])
     for m, l_m in enumerate(ell):
         if l_m >= d_scatter.shape[0]:
