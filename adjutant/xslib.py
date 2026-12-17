@@ -290,6 +290,8 @@ def load(path: str | Path, names: Iterable[str] | None = None) -> dict:
 
     with h5py.File(path, "r") as f:
         lib = {k: f.attrs[k][()] for k in ("group_edges", "weights", "order")}
+        if "sigma0" in f.attrs:
+            lib["sigma0"] = f.attrs["sigma0"][()]
         lib["entries"] = {
             n: {k: f[n][k][()] for k in f[n]} for n in (names if names is not None else f)
         }
@@ -363,14 +365,77 @@ def entries_for(materials: Iterable[openmc.Material]) -> dict[str, openmc.Materi
     return out
 
 
-def material_xs(lib: Mapping, material: openmc.Material) -> dict[str, np.ndarray]:
-    """``material``'s macroscopic cross sections, mixed from ``lib``'s nuclide entries."""
+def material_xs(
+    lib: Mapping, material: openmc.Material, shield: bool = False, escape: float = 0.0
+) -> dict[str, np.ndarray]:
+    """``material``'s macroscopic cross sections, mixed from ``lib``'s nuclide entries;
+    self-shielded (``shielded``) if ``shield``, which needs a library with Bondarenko data."""
     tables = [t[0] for t in material._sab]
     comp = {}
     for nuc, n in material.get_nuclide_atom_densities().items():
         name = bound_entry_name(nuc, tables)[0]
         comp[name] = comp.get(name, 0.0) + n
+    if shield:
+        return mix({**lib, "entries": shielded(lib, comp, escape)}, comp)
     return mix(lib, comp)
+
+
+def shielded(
+    lib: Mapping, composition: Mapping[str, float], escape: float = 0.0, iterations: int = 20
+) -> dict[str, dict[str, np.ndarray]]:
+    """Bondarenko self-shielding: each entry of ``composition`` (name -> atoms/b-cm) with its
+    cross sections at its background cross section in the mixture.
+
+    A nuclide's background in a group is everything else's macroscopic total, plus ``escape``
+    (1/cm; a Wigner-type escape term, 1/mean chord, for a lump), per atom of that nuclide:
+    σ0_i = (Σ_j≠i N_j σt_j + escape) / N_i, iterated because the others' totals depend on their
+    own backgrounds. Total and elastic are interpolated in log σ0 from the entry's tables. The
+    change in elastic scales that group's scatter-matrix row (all orders); the rest of the change
+    in total goes to absorption. Below the entry's thermal cutoff, where the thermal matrices
+    replace elastic, the whole change goes to absorption. Returns entries like ``lib``'s.
+    """
+    s0 = np.asarray(lib["sigma0"], dtype=float)
+    order = np.argsort(s0)
+    logs = np.log10(s0[order])
+    names = list(composition)
+    dens = np.array([composition[n] for n in names])
+    ents = [lib["entries"][n] for n in names]
+    if any("total_sigma0" not in e for e in ents):
+        raise ValueError("the library has no Bondarenko data (total_sigma0)")
+    tables = [e["total_sigma0"][order] for e in ents]  # [σ0 ascending][group]
+    elastic = [e["elastic_sigma0"][order] for e in ents]
+
+    def at(table, sig0):
+        x = np.log10(np.clip(sig0, s0.min(), s0.max()))
+        return np.array([np.interp(x[g], logs, table[:, g]) for g in range(table.shape[1])])
+
+    sig_t = [e["total"].copy() for e in ents]
+    for _ in range(iterations):
+        macro = sum(n * t for n, t in zip(dens, sig_t, strict=True)) + escape
+        new = [at(tab, (macro - n * t) / n) for tab, n, t in zip(tables, dens, sig_t, strict=True)]
+        change = max(np.max(np.abs(a / b - 1)) for a, b in zip(new, sig_t, strict=True))
+        sig_t = new
+        if change < 1e-6:
+            break
+    macro = sum(n * t for n, t in zip(dens, sig_t, strict=True)) + escape
+    edges = np.asarray(lib["group_edges"], dtype=float)[::-1]  # descending
+    out = {}
+    for name, e, n, t, el in zip(names, ents, dens, sig_t, elastic, strict=True):
+        sig0 = (macro - n * t) / n
+        cutoff = float(e.get("thermal_cutoff", 0.0))
+        thermal = edges[:-1] <= cutoff * (1 + 1e-9)  # groups wholly below the cutoff
+        d_total = t - e["total"]
+        d_elastic = np.where(thermal, 0.0, at(el, sig0) - e["elastic_sigma0"][np.argmax(s0)])
+        row = e["scatter"][0].sum(axis=1)
+        scale = np.where(row > 0, (row + d_elastic) / np.where(row > 0, row, 1.0), 1.0)
+        out[name] = {
+            **e,
+            "total": t,
+            "absorption": e["absorption"] + d_total - d_elastic,
+            "scatter": e["scatter"] * scale[None, :, None],
+            "sigma0": sig0,
+        }
+    return out
 
 
 def write_openmc(

@@ -71,7 +71,9 @@ ruff check --fix . && ruff format .       # fix everything
     self-shielding. Below the thermal cutoff (4.75 eV, or the table's limit) the thermal matrices
     replace the static elastic one. Bound entries use their table's temperature nearest 293.6 K.
     `scripts/build_njoylib.py ENDF_DIR OUT_DIR` builds every nuclide and bound form in parallel;
-    the result is read with `xslib.load` and mixed with `xslib.material_xs`.
+    the result is read with `xslib.load` and mixed with `xslib.material_xs`, which
+    self-shields with `shield=True` (`xslib.shielded`: Bondarenko backgrounds iterated over the
+    mixture, plus an optional escape term, 1/mean chord, for a lump).
   - `sn.py`: OpenSn forward and adjoint solves on an ADVANTG-style Cartesian mesh, and
     `write_fluxes`, which dumps each rank's angular fluxes and flux moments.
   - `dr.py`: per-cell sensitivities to the total and scatter cross sections from those dumps,
@@ -185,9 +187,14 @@ ruff check --fix . && ruff format .       # fix everything
   resonance peaks: Gd-157's resonance groups come out half the NJOY value, an iron window group
   a third low. Against the Monte Carlo entries elsewhere: medians 0.00-0.13%. Caribu with it,
   infinite dilution: 5.200e8, +0.8% on OpenMC (VIII.1), the closest of the libraries tried.
-- **Next:** Bondarenko self-shielding when mixing (iron's 25-100 keV total is still 55% above
-  the problem-weighted value); rebuild from ENDF/B-VIII.1; make the NJOY library the default
-  for δR and the solves.
+- **Self-shielding** (`material_xs(..., shield=True)`). Caribu, OpenSn forward: 5.134e8
+  (-0.5%) shielded as infinite media, 5.161e8 (+0.04%, inside OpenMC's 0.19%) with the iron
+  window's slab escape term (1/0.6 cm); infinite dilution was +0.8%. Iron's 25-100 keV total goes
+  from 55% above the problem-weighted value to 20% above. Partly fortunate: VIII.0 data against
+  a VIII.1 reference.
+- **Next:** rebuild from ENDF/B-VIII.1; make the shielded NJOY library the default for δR and
+  the solves, with each δR substitution shielded for the cell it fills (its chord as the escape
+  term).
 
 ## Notes carried over from PADVANTG
 
