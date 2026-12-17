@@ -1,0 +1,343 @@
+# Caribu: project log
+
+A record of what was run on the caribu test problem, what was tried, what worked, what didn't,
+and why the code looks the way it does. Written 2026-12-17, covering the work from 2026-12-15 to
+2026-12-17. The README holds the current status and how to run things; this file keeps the
+reasoning and the cases behind it.
+
+## 1. Goal
+
+PADVANTG (2019–2021) computed δR, the first-order change in a detector response for replacing the
+material in one mesh cell by another, from ADVANTG/Denovo forward and adjoint angular fluxes.
+The question for adjutant: can the same thing be done on open-source tools (OpenMC, OpenSn,
+NJOY), and can a δR map then drive a design that measurably improves a response?
+
+Short answer, as of this log: yes. On caribu the open-source chain reproduces the Monte Carlo
+answer to about 0.5%, and a δR-guided loop raised the response ×21, which OpenMC confirms (×21.6).
+
+## 2. Environment
+
+| Item | Version / setting |
+|---|---|
+| Machine | Windows 11, work in WSL; 24 threads, WSL memory raised mid-project to 28 GB + 16 GB swap |
+| OpenMC | 0.16.0, ENDF/B-VIII.1 HDF5 data (Lmod module) |
+| OpenSn | 1.0.1 (pyopensn), one Open MPI 4.1.8 with OpenMC |
+| NJOY | 2016.80, run through `adjutant.njoylib` |
+| ENDF-6 evaluations | ENDF/B-VIII.0, copied from `C:\Software\ENDF\ENDF-B-VIII.0` to WSL (VIII.1 ENDF-6 not on the machine) |
+| MCNP / ADVANTG | MCNP 6.3.0, ADVANTG 3.2.1, used for comparison only (no MCNP inputs in the repo) |
+| Source | beam-target (`source.toml`) |
+
+Lessons from the environment:
+
+- **Data on the Linux filesystem.** Nuclear data (the MCNP data, the ENDF-6 files, the NJOY
+  library) were copied from Windows drives to WSL's own disk (`~/adjutant-data`) rather than
+  read through `/mnt/c` or `/mnt/d`, to avoid slow cross-filesystem reads.
+- **Memory caps.** OpenSn's memory use is the limiting resource. Runs were wrapped with a memory
+  cap and watchdog so that one too large stops cleanly instead of exhausting WSL's memory.
+- **Pushing from WSL.** git there uses `credential.helper store` (`~/.git-credentials`), which
+  `gh auth switch` does not change. Pushes went out with
+  `git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push` until
+  `gh auth setup-git` is run.
+
+## 3. The test problem
+
+Caribu is PADVANTG's problem 1, modeled on Argonne's 2019 studies of a neutron-induced fission
+source for CARIBU (`problems/caribu/model.py`):
+
+- A 320 keV deuteron beam, 2 cm across, stops in a 3.3 µm TiD₁.₅ film at x = 1 cm at the end of
+  an evacuated aluminium beam tube, making D-D neutrons; the yield is fixed at 1e11 n/s.
+- The tube sits in a 25 × 25 cm water moderator. Behind it: a 3 mm iron window in an iron frame,
+  then a 5 mm thick, 10 × 10 cm U-235 target.
+- The response is the U-235 fission rate density in the target. As in the original MCNP F4/FM
+  tally, the target is a void cell, and U-235 enters only through the tally.
+- The model is a 40 cm cube with vacuum boundaries.
+
+The original MCNP deck was replaced by a native OpenMC model, with beam-target generating the
+source instead of the deck's source tables. The MCNP files and the CARIBU report are not in the
+repository.
+
+## 4. What was run, in order
+
+### 4.1 Monte Carlo reference
+
+| Case | Result (fission rate density, /cm³-s) |
+|---|---|
+| OpenMC 0.16.0, ENDF/B-VIII.1, beam-target source, 10⁷ histories | 5.039e8 ± 0.38% |
+| MCNP 6.3.0, ENDF/B-VIII.0, original source tables | 5.024e8 ± 0.24% (−0.3%, within statistics) |
+| OpenMC, source emitted isotropically (what Sn sees) | 5.159e8 ± 0.19% |
+
+The isotropic case is the reference for every Sn comparison: the Sn solves use an isotropic
+volume source, so they must be compared with an isotropic Monte Carlo source, not the directed
+beam.
+
+### 4.2 Multigroup cross sections, first attempt: problem-weighted
+
+`adjutant.mgxs` tallies multigroup cross sections from an OpenMC run of the problem itself,
+weighted by that run's flux in each material. Settings: SCALE-44 groups cut at the top source
+energy (41 groups), P3, 10⁷ histories.
+
+- **Convergence:** water ≤ 1%; the thin iron and aluminium regions 1–3% in totals and 5–11% in
+  the main scatter-matrix entries.
+- **Response:** the group-collapsed response reproduces the continuous-energy answer exactly.
+- **Drawback:** it needs an OpenMC run for every problem, which ADVANTG does not. This drove
+  everything in 4.6.
+
+### 4.3 OpenSn forward and adjoint solves
+
+These were the hardest part: run time and memory, not correctness.
+
+| Setting tried | Outcome |
+|---|---|
+| PADVANTG's full mesh, P3, upscatter | Does not fit in 28 GB: memory grows with cells × groups per groupset × flux moments |
+| Full mesh, upscatter off | Runs; the answer differs from the coarse mesh by only 0.15% |
+| Mesh coarsened ×2 (25 × 27 × 27 = 18,225 cells) | **Adopted.** 5.5× faster, 12.9 GB at P3 (5.3 GB at P1) |
+| Mesh coarsened ×3 | Rejected: no cell centre falls in the source spot |
+| Within-group DSA on the thermal groupset | Ran out of memory |
+| Thermal groups split into several groupsets | Converged far too slowly |
+| **Final settings** | KBA partition, fast groups in groupsets of 4 with polar angle aggregation, the 29 upscatter groups in one groupset with two-grid DSA only, 128 directions, P3, 12 ranks |
+
+With those settings, the forward solve gives 5.07e8 (−1.7% against isotropic OpenMC) in about
+90 s and 13 GB, and the adjoint agrees with it to 0.6%.
+
+### 4.4 Comparison with ADVANTG 3.2.1
+
+ADVANTG ran on the same coarse mesh: Denovo, its own 27-group library, step characteristics,
+upscatter on, tolerance 1e-3.
+
+| | Forward wall time | Forward estimate | Adjoint wall time | Adjoint estimate |
+|---|---|---|---|---|
+| ADVANTG / Denovo, 24 ranks | 69 s (24 s solve) | +1.9% | 46 s (5 s solve) | −71% |
+| OpenSn, 12 ranks | 84 s | −1.6% | 59 s | −2.2% |
+
+- **Cost per sweep:** each OpenSn sweep costs about 7× Denovo's per cell, direction and group
+  (8 PWLD unknowns per cell against 1). Two-grid DSA makes up most of it by needing a third as
+  many sweeps.
+- **ADVANTG's adjoint with upscatter is wrong** on both meshes: its estimate is 0.28 of its
+  forward one.
+- **On PADVANTG's full mesh,** Denovo's forward solve takes 189 s and is 4.9% high. With
+  upscatter off, as PADVANTG ran it, it takes 17 s and is 53% high. PADVANTG's original speed
+  came partly from leaving out upscatter.
+
+### 4.5 δR map
+
+`adjutant.dr` computes per-cell sensitivities to the total and scatter cross sections from
+OpenSn's saved angular fluxes and moments, then δR for every cell and candidate.
+
+- **Cost:** with `--save-fluxes`, each solve takes about 2 minutes and 19 GB and writes 13 GB of
+  angular fluxes. The map then takes about 70–110 s.
+- **Check against OpenSn:** the sensitivity to the total cross section matches OpenSn's
+  `CrossSectionSensitivityPostprocessor` to 1e-14.
+- **Derivative check:** scaling one water cell by ±5% and re-solving at 1e-7 gives 9.14e6; the
+  first-order prediction is 9.12e6 (0.2%).
+- **Whole-cell swaps are past first order:**
+
+  | Swap one cell (re-solved at 1e-7) | First-order δR | Re-solve |
+  |---|---|---|
+  | water → iron, moderator on the beam axis | −7.9% | −5.7% |
+  | water → void, same cell | −1.8% | −0.9% |
+  | iron window → water, on the axis | +0.18% | +0.38% |
+
+  So the map is a gradient: it ranks cells and materials and gives the direction of change, not
+  the size of a whole-cell swap. PADVANTG had the same limitation. This is why the design loop
+  (4.7) moves fractions, not whole cells.
+
+**From ADVANTG's fluxes as well** (`dr_map.py --solver advantg`):
+- **Agreement:** the best and worst cells are the same as OpenSn's. The rank correlation is
+  0.63–0.95 per candidate, and signs agree in 73–100% of significant cells.
+- **Size of δR:** in the moderator ADVANTG's δR is 3–4× smaller, a consequence of its bad
+  adjoint.
+- **Conventions, found from the files:** Denovo stores the adjoint physically oriented on a
+  reversed quadrature, GIP moments include 2ℓ+1, and ADVANTG's adjoint source leaves out the
+  tally's 1/volume.
+
+**A PADVANTG bug, found on the way:** `CalculateDR.cpp` applies the quadrature weight twice in
+the total (contributon) term but once in the scatter term. That under-weights absorption by about
+the number of directions (128), and likely explains the odd borated-HDPE and iron, copper and
+boron results in the prelim.
+
+### 4.6 Cross sections for the candidates: four libraries
+
+The δR candidates are 15 materials plus void: air, Al 6061, Be, BeO, B, graphite, NRC concrete,
+Cu, Gd, Fe, borated and plain polyethylene, D₂O, H₂O, Zircaloy-4. Each library was tried in turn,
+and each fixed the previous one's main flaw.
+
+| Library | How | Result on caribu (OpenSn forward vs isotropic OpenMC) | Why it was replaced |
+|---|---|---|---|
+| Problem-weighted (`mgxs.py`) | OpenMC run of the problem | −1.7% | Needs an OpenMC run per problem |
+| Monte Carlo generic, per material (`generic_mgxs.py`) | Each material in a 1 cm sphere fed NJOY's standard weighting spectrum; density scaled to about one mean free path at thermal | (used for δR only) | Per material, not per nuclide; thin and absorbing materials poorly converged |
+| Monte Carlo generic, per nuclide (`xslib.py`) | Per nuclide and bound form, 256 groups, P5, a ladder of densities a factor 10 apart | +2.6% | Spheres about 1 mfp thick shield resonance peaks: Gd-157's resonance groups half the true value, an iron group a third low |
+| **NJOY, per nuclide (`njoylib.py`)** | RECONR, BROADR, THERMR, GROUPR (IWT=4, P5), 256 groups, 9 σ₀ values; 628 entries in about 11 minutes on 20 cores, 267 MB | +0.8% infinite dilution; −0.5% shielded; **+0.04%** with the iron window's slab escape term | Current default |
+
+What happened along the way:
+
+- **Air** needed densities above full density (×1930) to collide at all in a 1 cm sphere. Its
+  error fell from 105% to 5%.
+- **Gd and B** were diluted 1000× and 100× for their thermal absorption, so fast neutrons rarely
+  scattered in them.
+- **The full Monte Carlo per-nuclide build** was started, then stopped after 9 of 32 batches when
+  NJOY turned out faster, noise-free and unshielded.
+- **B-10 at 4–8 MeV:** NJOY's total is 0.21 b above OpenMC's, exactly one (n,t) reaction. It
+  appears twice in the evaluation (MT105 and MT113), and OpenMC counts it once.
+- **Bondarenko self-shielding** (`xslib.shielded`): each nuclide's background σ₀ comes from the
+  rest of the mixture, iterated to convergence, with an optional escape term (1 / mean chord)
+  for a lump.
+- **The default chain (`library.py`):** every material is mixed, shielded and collapsed from the
+  NJOY library, with the iron window and the aluminium tube wall as 3 mm slabs. The result is
+  5.187e8, +0.54% on OpenMC, with the adjoint within 0.01%. Of the change from +0.04%:
+  - 0.38 points is the response: U-235 σf from NJOY with the generic spectrum, ENDF/B-VIII.0
+    against the reference's VIII.1;
+  - 0.1 point is the aluminium wall's shielding.
+
+  The whole deterministic chain now needs no OpenMC run and takes about 7 minutes.
+
+### 4.7 Design loop
+
+`design.py` repeats: forward and adjoint solves, δR map, then move the best cells toward their
+best candidate.
+
+**Attempt 1: whole-cell swaps. Failed.** The first move filled the cell just behind the target
+with gadolinium, predicted +32%. The re-solve gave +0.23%. Strong absorbers are far outside first
+order.
+
+**Attempt 2: fractional fills under a trust region. Works.**
+
+- **Mixtures:** each cell holds volume fractions of the 16 candidates, mixed linearly in
+  macroscopic cross sections.
+- **Trust region:** a move takes a fraction df of the way to the best candidate, limited by the
+  change in the cell's optical thickness: df · max_g |ΔΣt| · chord ≤ τ = 0.5, in steps of 0.05.
+- **Ranking:** cells are ranked by df · δR and taken until the predicted gain reaches a budget
+  (`--step` × R) or `--max-cells`.
+- **Rejection:** a step that lowers R is undone and τ halved. This never happened.
+- **Frozen cells:** the source, the target, and the beam tube with its wall, which the beam needs.
+
+Run `runs/design/loop`, in three stretches:
+
+| Iterations | Settings | What happened |
+|---|---|---|
+| 0–4 | step 5%, max 2,000 cells | Graphite at 90% in cells just behind the target; actual gain about 0.8 of predicted |
+| 4–18 | step 20%, max 2,000 cells | A BeO and graphite reflector and polyethylene moderator build up; predicted +20.0% every step, actual within about a point; ×13.4 |
+| 19–36 | step 20%, max 20,000 cells, stop at < 0.5% predicted | Converged at iteration 36: ×21.0 |
+
+Per-iteration history (gain relative to the previous response):
+
+| it | R × start | actual | predicted | cells moved | | it | R × start | actual | predicted | cells moved |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1.05 | +5.1% | +6.5% | 2 | | 19 | 14.69 | +9.7% | +10.3% | 4,867 |
+| 2 | 1.10 | +4.6% | +5.8% | 2 | | 20 | 16.26 | +10.7% | +11.4% | 2,421 |
+| 3 | 1.15 | +4.3% | +5.5% | 2 | | 21 | 17.17 | +5.6% | +5.5% | 1,364 |
+| 4 | 1.19 | +4.0% | +5.0% | 11 | | 22 | 17.69 | +3.0% | +3.3% | 1,066 |
+| 5 | 1.41 | +17.8% | +21.9% | 15 | | 23 | 18.15 | +2.6% | +2.6% | 937 |
+| 6 | 1.65 | +17.7% | +20.9% | 26 | | 24 | 18.55 | +2.2% | +2.2% | 819 |
+| 7 | 1.97 | +19.0% | +20.4% | 41 | | 25 | 18.89 | +1.8% | +2.1% | 686 |
+| 8 | 2.32 | +17.9% | +20.0% | 55 | | 26 | 19.23 | +1.8% | +1.7% | 524 |
+| 9 | 2.76 | +18.7% | +20.0% | 70 | | 27 | 19.48 | +1.3% | +1.3% | 442 |
+| 10 | 3.24 | +17.5% | +20.1% | 102 | | 28 | 19.66 | +0.9% | +1.1% | 390 |
+| 11 | 3.86 | +19.1% | +20.0% | 140 | | 29 | 19.89 | +1.2% | +1.0% | 334 |
+| 12 | 4.62 | +19.7% | +20.0% | 203 | | 30 | 20.05 | +0.8% | +0.9% | 322 |
+| 13 | 5.54 | +19.9% | +20.0% | 321 | | 31 | 20.21 | +0.8% | +0.9% | 311 |
+| 14 | 6.69 | +20.7% | +20.0% | 492 | | 32 | 20.38 | +0.9% | +0.9% | 296 |
+| 15 | 8.02 | +20.0% | +20.0% | 809 | | 33 | 20.55 | +0.8% | +0.8% | 308 |
+| 16 | 9.59 | +19.6% | +20.0% | 1,490 | | 34 | 20.73 | +0.9% | +0.8% | 300 |
+| 17 | 11.51 | +20.0% | +20.0% | 2,000 | | 35 | 20.90 | +0.8% | +0.8% | 278 |
+| 18 | 13.39 | +16.3% | +16.0% | 2,000 | | 36 | 21.01 | +0.5% | +0.6% | 236 |
+
+The converged design changes 6,699 cells. In net volume:
+- **Added:** +14,600 cm³ BeO, +3,000 graphite, +2,100 polyethylene, +880 Be, +240 D₂O.
+- **Removed:** 17,300 cm³ void, 2,500 water, 1,000 iron.
+
+The picture: a large BeO shell with graphite at its corners around the target region,
+polyethylene between source and target, D₂O just in front of the target, and the iron plate
+removed. Each iteration costs about 6 minutes (forward 126 s, adjoint 138 s, δR map about 110 s),
+so the run took about 3.5 hours.
+
+![Material mix at selected iterations](img/mix-xy.png)
+
+![Volume moved and response against iteration](img/volumes.png)
+
+`img/fractions-xy.png` shows each material's fraction separately. The images come from
+`problems/caribu/plot_design.py`, which also makes an animation.
+
+### 4.8 OpenMC check of the designs
+
+`check_design.py` turns the Sn mesh into a voxel model in OpenMC:
+- each cell is its mixture of the real materials' nuclides by volume fraction, with their
+  thermal-scattering tables;
+- continuous energy, the same isotropic source, 10⁷ histories, about 2 minutes a run;
+- U-235 fission tallied over the target voxels.
+
+| Design | OpenMC voxel model | Sn | Sn vs OpenMC |
+|---|---|---|---|
+| Start (the real model: 5.159e8 ± 0.19%) | 5.183e8 ± 0.26% | 5.187e8 | +0.08% |
+| Iteration 18 | 7.148e9 ± 0.11% | 6.944e9 | −2.85% |
+| Iteration 36 (converged) | 1.1178e10 ± 0.08% | 1.0898e10 | −2.50% |
+| **Gain, 0 → 36** | **×21.57** | **×21.01** | |
+
+- **The gain is real:** OpenMC, with different physics and data, finds slightly more than Sn.
+- **The Sn error** grows to about 2.5–3% low once the reflector is in, and then stops growing.
+  Likely causes: linear mixing without re-shielding, and the thermal scattering in BeO and
+  graphite.
+- **A bug fixed on the way:** voxels mixing Be metal and BeO failed, because OpenMC allows one
+  thermal-scattering table per nuclide in a material. The larger component's table is now kept
+  for any shared nuclide, not just hydrogen.
+
+## 5. Did the loop need 36 iterations? No
+
+From about iteration 7, actual over predicted stayed between 0.87 and 1.13 every step. The
+predictions were good enough for much larger steps. But three fixed limits set the pace, one
+after another, and none of them ever loosened:
+
+| Iterations | What held it back | Evidence |
+|---|---|---|
+| 1–4 | The 5% budget per step | Every step took exactly the budget |
+| 5–18 | The 20% budget, then the 2,000-cell cap at 17–18 | Predicted gain 20.0% every step |
+| 19–36 | τ = 0.5, how far a cell may move per step | Every allowed move was taken; cells crept 0.05–0.15 per step |
+
+The last 13 iterations (24–36) took ×18.6 to ×21.0, about 13% more for a third of the run. τ
+could only shrink on a rejected step, and none was rejected, so it never changed.
+
+Proposed, not yet implemented or measured:
+1. **Adaptive trust region.** Grow the budget and τ (×2) when actual/predicted is near 1; shrink
+   them, and reject, when it falls below about 0.5.
+2. **Forward solve first.** Skip the adjoint and the δR map on a rejected step, so an aggressive
+   try costs about 2 minutes, not 6.
+3. **A looser stop if close is good enough.** At 2% predicted per step the run would have ended
+   near iteration 24, at ×18.6 (88% of the final result).
+4. **Cheaper iterations:**
+   - warm-start each solve from the previous fluxes (OpenSn's support for this not yet checked);
+   - looser tolerances early on;
+   - a faster δR map.
+
+The plan was to add 1 and 2, then rerun from iteration 0 and compare iterations and wall time
+against this run.
+
+## 6. Dead ends and why
+
+| Tried | Why it was dropped |
+|---|---|
+| Keeping the converted MCNP model and its source tables | Replaced by a native OpenMC model with a beam-target source; no MCNP files in the repo |
+| OpenSn on PADVANTG's full mesh, P3, upscatter | Doesn't fit in 28 GB; the ×2 coarse mesh changes the answer by 0.15% |
+| Within-group DSA on the thermal groupset | Out of memory |
+| Thermal groups in several groupsets | Too slow to converge |
+| Problem-weighted libraries | Need an OpenMC run per problem |
+| Monte Carlo generic libraries | Noise, and self-shielded resonance peaks |
+| Whole-cell swaps in the design loop | First order fails: Gd predicted +32%, gave +0.23% |
+| Fixed step budget and τ | Correct, but left the loop about 2–3× slower than it needed to be (section 5) |
+
+## 7. Caveats
+
+- **Nuclear data:** the NJOY library is ENDF/B-VIII.0; the OpenMC reference is VIII.1.
+  Agreement at the few-tenths-of-a-percent level is partly fortunate.
+- **Mixed cells:** they are mixed linearly in macroscopic cross sections, with no re-shielding
+  for the mixture; δR substitutions are not shielded for the cell they fill either.
+- **Not a buildable design:** the design is voxels with fractional mixtures. A buildable one
+  needs whole materials and manufacturable shapes.
+- **No fission term in δR:** U-235 is not a candidate.
+
+## 8. Open items
+
+- Adaptive trust region and forward-first rejection in `design.py`; rerun and compare (section 5).
+- Round the converged mixtures to whole materials and buildable shapes, and re-check with OpenMC.
+- Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
+- Shield each δR substitution for the cell it fills (the cell's chord as escape term).
+- A second test problem, e.g. reducing a dose behind a shield, to show the method isn't tuned to
+  caribu.

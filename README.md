@@ -107,6 +107,9 @@ ruff check --fix . && ruff format .       # fix everything
 
 ## Status
 
+The full record of what was run on caribu, what was tried and why, is in
+[docs/caribu-log.md](docs/caribu-log.md).
+
 - **caribu, continuous energy:** U-235 fission rate density 5.039e8 ± 0.38% /cm³-s (OpenMC
   0.16.0, ENDF/B-VIII.1, 10⁷ histories). The same geometry in MCNP 6.3.0 with ENDF/B-VIII.0 and
   the original source tables gave 5.024e8 ± 0.24%, 0.3% lower, within the statistics.

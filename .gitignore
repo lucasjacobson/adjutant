@@ -13,3 +13,6 @@ problems/*/runs/
 *.h5
 *.log
 *.png
+
+# Figures kept with the docs
+!docs/img/*.png
