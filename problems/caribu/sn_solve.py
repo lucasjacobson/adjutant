@@ -61,6 +61,11 @@ def main():
         help="library with upscatter dropped (runs/sn/mgxs_noup.h5), as ADVANTG does",
     )
     ap.add_argument(
+        "--ids",
+        type=Path,
+        help="material map to solve instead of prep's (.npy, the mesh's shape; 0 is void)",
+    )
+    ap.add_argument(
         "--library",
         type=Path,
         help="OpenMC-format MGXS library to use instead of the one sn_prep.py recorded",
@@ -113,15 +118,19 @@ def main():
     library = RUNS / "sn" / "mgxs_noup.h5" if args.no_upscatter else prepared
     if args.library:
         library = args.library
+    base_ids = np.load(args.ids) if args.ids else p["ids"]
+    if base_ids.shape != p["ids"].shape:
+        raise SystemExit(f"--ids has shape {base_ids.shape}, the mesh {p['ids'].shape}")
+    names = [f"m{i}" for i in np.unique(base_ids) if i != sn.VOID]
     xs = {}
-    for name in p["names"]:
+    for name in names:
         xs[int(name[1:])] = MultiGroupXS()
         xs[int(name[1:])].LoadFromOpenMC(str(library), str(name), 294.0)
     xs[sn.VOID] = MultiGroupXS()
     xs[sn.VOID].LoadFromOpenSn(str(RUNS / "sn" / "void.xs"))
 
     args.kba = args.kba or sn.kba_layout(MPI.COMM_WORLD.size)
-    ids = p["ids"].copy()
+    ids = base_ids.copy()
     if args.substitute:
         mat, b = int(args.substitute[0]), [float(v) for v in args.substitute[1:]]
         inside = [
@@ -147,8 +156,8 @@ def main():
         n_polar=args.polar, n_azimuthal=args.azimuthal, scattering_order=args.order
     )
     first_up = int(p["first_upscatter"])
-    if args.library:
-        up = sn.upscatter_groups(library, [str(n) for n in p["names"]])
+    if args.library or args.ids:
+        up = sn.upscatter_groups(library, names)
         first_up = -1 if up is None else up
         if RANK == 0:
             print(f"library {library}: upscatter from group {first_up}")
@@ -230,6 +239,8 @@ def main():
         tag = ("-noup" if args.no_upscatter else "") + args.prep.removeprefix("prep")
         if args.substitute:
             tag += "-sub"
+        if args.ids:
+            tag += "-ids"
         out = RUNS / "sn" / f"{args.mode}{tag}.npz"
         np.savez(out, at_source=at_src, at_target=at_tgt, **vars(args))
         n_dir = args.polar * args.azimuthal

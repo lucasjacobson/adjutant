@@ -95,6 +95,7 @@ ruff check --fix . && ruff format .       # fix everything
         mpiexec -n 12 python sn_solve.py forward --save-fluxes DIR
         mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
         python dr_map.py DIR --ranks 12
+        python design.py --step 0.2     # δR-guided design loop (runs/design/<name>/, resumable)
 
     The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
@@ -209,8 +210,14 @@ ruff check --fix . && ruff format .       # fix everything
   NJOY, weighted by the generic spectrum within each group and from VIII.0, against the
   OpenMC-collapsed one; 1% in the main thermal group) and 0.1 the aluminium wall's shielding.
   δR as before: polyethylene just behind the target +28%, water +21%. 7 minutes in all.
-- **Next:** rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills (its
-  chord as the escape term).
+- **Design loop** (`design.py`): solve, δR map, move the best cells a fraction of the way to
+  their best candidate, repeat. Whole-cell swaps failed: gadolinium behind the target predicted
+  +32% and gave +0.23%. Fractions under a trust region on the cell's optical-thickness change
+  (0.5) fix that: the first three steps put graphite (90%) in six cells just behind the target,
+  +14.7% in all, each step's actual gain about 0.8 of the predicted (+5.06/+6.50%,
+  +4.63/+5.80%, +4.32/+5.49%). About 6 minutes an iteration.
+- **Next:** run the loop to convergence and check the design with OpenMC; rebuild from
+  ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
 
