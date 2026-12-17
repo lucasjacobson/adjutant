@@ -84,12 +84,22 @@ ruff check --fix . && ruff format .       # fix everything
 - `problems/`: test problems, each an OpenMC model with scripts to run it; outputs go in its
   `runs/` (gitignored). Each is described in its `model.py`.
   - `caribu/`: a D-D neutron source in a water moderator, behind which a U-235 target's fission
-    rate is the response. The source is made by beam-target from `source.toml`. Run with
-    `bash problems/caribu/run.sh [particles] [batches] [threads]`. `mgxs.py` builds its
-    multigroup library, and `check_mgxs.py` loads it in OpenSn. `generic_mgxs.py` builds the
-    generic library of all the candidate materials (`--only ID` rebuilds one). `sn_prep.py` and
-    `sn_solve.py` run the OpenSn solves, and `dr_map.py` makes the δR map from them, or
-    from an ADVANTG run with `--solver advantg`.
+    rate is the response. The source is made by beam-target from `source.toml`. The Monte
+    Carlo reference: `bash problems/caribu/run.sh [particles] [batches] [threads]`. The
+    deterministic chain needs no OpenMC run, only the NJOY library (`scripts/build_njoylib.py`,
+    once; `$ADJUTANT_XSLIB` points elsewhere), about 7 minutes in all:
+
+        cd problems/caribu
+        python library.py      # runs/mgxs/njoy.h5 (every material, shielded) + njoy-response.npz
+        python sn_prep.py      # mesh, source, adjoint source; records the library
+        mpiexec -n 12 python sn_solve.py forward --save-fluxes DIR
+        mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
+        python dr_map.py DIR --ranks 12
+
+    The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
+    --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
+    OpenSn, and `generic_mgxs.py` (Monte Carlo generic; `dr_map.py --library generic`).
+    `dr_map.py --solver advantg` makes the δR map from an ADVANTG run instead.
 - `local/`: gitignored scratch space. Code in it can `import adjutant`.
 
 ## Status
@@ -192,9 +202,15 @@ ruff check --fix . && ruff format .       # fix everything
   window's slab escape term (1/0.6 cm); infinite dilution was +0.8%. Iron's 25-100 keV total goes
   from 55% above the problem-weighted value to 20% above. Partly fortunate: VIII.0 data against
   a VIII.1 reference.
-- **Next:** rebuild from ENDF/B-VIII.1; make the shielded NJOY library the default for δR and
-  the solves, with each δR substitution shielded for the cell it fills (its chord as the escape
-  term).
+- **NJOY library is the default** (`library.py`): caribu's solves, response and δR map now
+  come from it, with no OpenMC run; the iron window and aluminium tube wall are shielded as
+  3 mm slabs, everything else as infinite media. Forward 5.187e8 (+0.54% on OpenMC), adjoint
+  within 0.01% of it. Of the change from +0.04%, 0.38 points is the response (U-235 fission from
+  NJOY, weighted by the generic spectrum within each group and from VIII.0, against the
+  OpenMC-collapsed one; 1% in the main thermal group) and 0.1 the aluminium wall's shielding.
+  δR as before: polyethylene just behind the target +28%, water +21%. 7 minutes in all.
+- **Next:** rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills (its
+  chord as the escape term).
 
 ## Notes carried over from PADVANTG
 

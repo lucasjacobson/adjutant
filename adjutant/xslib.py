@@ -312,6 +312,24 @@ def mix(lib: Mapping, composition: Mapping[str, float]) -> dict[str, np.ndarray]
     return out
 
 
+def default_library() -> Path:
+    """The generic library to use: $ADJUTANT_XSLIB, else ~/adjutant-data/njoy80/xslib.h5 (the
+    NJOY library, scripts/build_njoylib.py)."""
+    import os
+
+    return Path(os.environ.get("ADJUTANT_XSLIB", Path.home() / "adjutant-data/njoy80/xslib.h5"))
+
+
+def collapse_vector(
+    values: np.ndarray, fine_edges: Sequence[float], weights: np.ndarray, coarse_edges
+) -> np.ndarray:
+    """Collapse one fine-group quantity (highest group first), e.g. a response cross section,
+    as ``collapse`` does the cross sections."""
+    n = len(values)
+    xs = {"total": values, "absorption": values, "scatter": np.zeros((1, n, n))}
+    return collapse(xs, fine_edges, weights, coarse_edges)["total"]
+
+
 def collapse(
     xs: Mapping[str, np.ndarray], fine_edges: Sequence[float], weights: np.ndarray, coarse_edges
 ) -> dict[str, np.ndarray]:

@@ -293,8 +293,16 @@ def entry_from_gendf(
     total0 = np.where(thermal, total0 - elastic[0] + thermal_xs, total0)
     absorption = total0 - nonabsorbing
     total_s0 = np.where(thermal[None, :], total - elastic + thermal_xs[None, :], total)
+    fission = np.zeros(n)  # MT18, else its partials (first, second, third chance, ...)
+    if (3, 18) in s:
+        fission = _mf3(s[(3, 18)], n)[1][0]
+    else:
+        for mt in (19, 20, 21, 38):
+            if (3, mt) in s:
+                fission = fission + _mf3(s[(3, mt)], n)[1][0]
     flip = slice(None, None, -1)
     return {
+        "fission": fission[flip],
         "total": total0[flip],
         "absorption": absorption[flip],
         "scatter": scatter[:, flip, :][:, :, flip],

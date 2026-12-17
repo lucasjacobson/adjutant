@@ -8,9 +8,11 @@ candidate material, from forward and adjoint angular fluxes, of either solver:
       mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
       python dr_map.py DIR --ranks 12
 
-  The candidates are void and every material in the library: by default runs/mgxs/generic.h5
-  (generic_mgxs.py), used for the cell's current material too, so each difference compares like
-  with like; --library problem uses the solves' own library (the base design's three materials).
+  The candidates are void and every material in the library: by default runs/mgxs/njoy.h5
+  (library.py, the generic NJOY library, self-shielded), used for the cell's current material
+  too, so each difference compares like with like; --library generic uses the Monte Carlo
+  generic library (generic_mgxs.py), --library problem the problem-weighted one (mgxs.py: the
+  base design's three materials).
 
 * ADVANTG / Denovo (``--solver advantg``): DIR is an ADVANTG run directory holding forward/ and
   adjoint/ runs made with ``denovo_write_angular_flux true`` (adjutant.advantg). The cross
@@ -56,7 +58,11 @@ def opensn_inputs(args, p):
     sens.update(x=p["x"], y=p["y"], z=p["z"], ids=p["ids"])
     groups = sens["total"].shape[-1]
     xs = {sn.VOID: (np.zeros(groups), np.zeros((1, groups, groups)))}
-    library = RUNS / "mgxs" / ("generic.h5" if args.library == "generic" else "mgxs.h5")
+    library = (
+        RUNS
+        / "mgxs"
+        / {"njoy": "njoy.h5", "generic": "generic.h5", "problem": "mgxs.h5"}[args.library]
+    )
     import h5py
 
     with h5py.File(library, "r") as f:
@@ -70,7 +76,7 @@ def opensn_inputs(args, p):
     # Corner-averaged scalar flux x volume: PWLD's cell integral of phi_0 is V M.sum(0) . phi.
     phi0 = np.einsum("i,xyzig->xyzg", sens["mass"].sum(axis=0), sens["phi"][..., :, 0, :])
     response = float((phi0[tgt] * vol[tgt][:, None]).sum(axis=0) @ p["response"])
-    tag = args.prep.removeprefix("prep") + ("" if args.library == "generic" else "-problem")
+    tag = args.prep.removeprefix("prep") + ("" if args.library == "njoy" else f"-{args.library}")
     return sens, xs, set(), fixed, response, tag
 
 
@@ -110,9 +116,9 @@ def main():
     )
     ap.add_argument(
         "--library",
-        default="generic",
-        choices=["generic", "problem"],
-        help="OpenSn: cross sections for δR, generic.h5 (every candidate) or the solves' mgxs.h5",
+        default="njoy",
+        choices=["njoy", "generic", "problem"],
+        help="OpenSn: cross sections for δR: njoy.h5 or generic.h5 (every candidate), mgxs.h5",
     )
     ap.add_argument(
         "--transport-correction",
@@ -133,7 +139,7 @@ def main():
         p = np.load(RUNS / "sn" / f"{args.prep}.npz")
         sens, xs, fissile, fixed, response, tag = opensn_inputs(args, p)
     else:
-        if args.library != "generic":
+        if args.library != "njoy":
             ap.error("--library is for OpenSn; ADVANTG uses its own working library")
         sens, xs, fissile, fixed, response, tag = advantg_inputs(args)
     ids = sens["ids"]

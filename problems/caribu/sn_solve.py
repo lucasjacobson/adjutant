@@ -63,7 +63,7 @@ def main():
     ap.add_argument(
         "--library",
         type=Path,
-        help="OpenMC-format MGXS library to use instead of runs/mgxs/mgxs.h5",
+        help="OpenMC-format MGXS library to use instead of the one sn_prep.py recorded",
     )
     ap.add_argument(
         "--gmres-restart", type=int, default=10, help="Krylov vectors kept per groupset"
@@ -109,7 +109,8 @@ def main():
 
     p = np.load(RUNS / "sn" / f"{args.prep}.npz")
     num_groups = len(p["source_rate"])
-    library = RUNS / "sn" / "mgxs_noup.h5" if args.no_upscatter else RUNS / "mgxs" / "mgxs.h5"
+    prepared = HERE / str(p["library"]) if "library" in p else RUNS / "mgxs" / "mgxs.h5"
+    library = RUNS / "sn" / "mgxs_noup.h5" if args.no_upscatter else prepared
     if args.library:
         library = args.library
     xs = {}

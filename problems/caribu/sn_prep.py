@@ -6,11 +6,15 @@
   end of the beam tube within |y|, |z| < 0.92 cm (the beam has a 1 cm radius). ADVANTG and so
   PADVANTG treated sources the same way. Its group spectrum is beam-target's spectrum
   integrated over angle.
-* The adjoint source is the response: U-235 atom density x group fission cross section (from
-  the multigroup run, runs/mgxs/response.npz) / target volume, over the target, so that
-  sum_g q+_g integral(phi_g) is the fission rate density.
+* The adjoint source is the response: U-235 atom density x group fission cross section
+  / target volume, over the target, so that sum_g q+_g integral(phi_g) is the fission rate
+  density.
+* The cross sections and the response's fission cross section come from the generic NJOY library
+  (library.py: runs/mgxs/njoy.h5 and njoy-response.npz; the default) or, with --library openmc,
+  from the problem's own continuous-energy run (mgxs.py: mgxs.h5 and response.npz). The library
+  is recorded in prep.npz, and sn_solve.py uses it.
 
-Run mgxs.py first. Usage: python sn_prep.py [--coarsen N]
+Run library.py (or mgxs.py) first. Usage: python sn_prep.py [--coarsen N] [--library njoy|openmc]
 """
 
 import argparse
@@ -59,12 +63,17 @@ def main():
         default=2,
         help="divide PADVANTG's interval counts by this; writes prep-c<N>.npz (prep.npz for 1)",
     )
+    ap.add_argument("--library", default="njoy", choices=["njoy", "openmc"])
     args = ap.parse_args()
+    library, response_file = {
+        "njoy": (MGXS / "njoy.h5", MGXS / "njoy-response.npz"),
+        "openmc": (MGXS / "mgxs.h5", MGXS / "response.npz"),
+    }[args.library]
     mx, myz = coarsen(MESH_X, args.coarsen), coarsen(MESH_YZ, args.coarsen)
     x, y, z = sn.mesh_nodes(*mx), sn.mesh_nodes(*myz), sn.mesh_nodes(*myz)
     ids = sn.material_ids(caribu.geometry(), x, y, z)
 
-    resp = np.load(MGXS / "response.npz")
+    resp = np.load(response_file)
     edges = resp["group_edges"]
     names = sorted({f"m{i}" for i in np.unique(ids) if i != sn.VOID})
     strengths = sn.group_strengths(caribu.source(), edges)
@@ -73,12 +82,12 @@ def main():
     if not np.isclose(v_tgt, caribu.TALLY_CELL_VOLUME):
         raise RuntimeError(f"target region volume {v_tgt} != {caribu.TALLY_CELL_VOLUME}")
     response = caribu.u235_atom_density() * resp["sigma"] / v_tgt
-    first_up = sn.upscatter_groups(MGXS / "mgxs.h5", names)
+    first_up = sn.upscatter_groups(library, names)
 
     OUT.mkdir(parents=True, exist_ok=True)
     sn.write_void_xs(OUT / "void.xs", len(strengths))
     # ADVANTG-style library without upscatter, for like-for-like comparisons.
-    sn.drop_upscatter(MGXS / "mgxs.h5", OUT / "mgxs_noup.h5", names)
+    sn.drop_upscatter(library, OUT / "mgxs_noup.h5", names)
     np.savez(
         OUT / ("prep.npz" if args.coarsen == 1 else f"prep-c{args.coarsen}.npz"),
         x=x,
@@ -93,11 +102,12 @@ def main():
         source_box=np.array(SOURCE_BOX),
         target_box=np.array(TARGET_BOX),
         first_upscatter=-1 if first_up is None else first_up,
+        library=str(library.relative_to(HERE)),
     )
     counts = {int(i): int((ids == i).sum()) for i in np.unique(ids)}
     print(f"mesh {ids.shape} = {ids.size} cells; cells per block {counts}")
     print(f"source {strengths.sum():.4e} n/s over {v_src:.4f} cm3; target {v_tgt} cm3")
-    print(f"{len(strengths)} groups; upscatter from group {first_up}")
+    print(f"{len(strengths)} groups; upscatter from group {first_up}; library {library.name}")
 
 
 if __name__ == "__main__":
