@@ -28,6 +28,7 @@ candidate]), iter-NN.npy and iter-NN.h5 (the material map and library given to t
 history.json and the solves' logs. Resumable: rerun to continue.
 
 Usage: python design.py [--name NAME] [--iterations N] [--step F] [--tau T] [--max-cells N]
+                        [--min-gain F]
                         [--ranks N] [--flux-dir DIR]
 """
 
@@ -127,6 +128,9 @@ def main():
     ap.add_argument("--tau", type=float, default=0.5, help="trust region: max optical change")
     ap.add_argument("--quantum", type=float, default=0.05, help="volume fraction resolution")
     ap.add_argument("--max-cells", type=int, default=2000)
+    ap.add_argument(
+        "--min-gain", type=float, default=0.005, help="stop when a step predicts less, x R"
+    )
     ap.add_argument("--ranks", type=int, default=12)
     ap.add_argument("--flux-dir", type=Path, default=Path.home() / "adjutant-scratch/design")
     args = ap.parse_args()
@@ -247,8 +251,8 @@ def main():
         np.save(out / f"iter-{it + 1:02d}-frac.npy", frac)
         history.append(entry)
         hist_file.write_text(json.dumps(history, indent=1))
-        if not moves:
-            print("no move gains more than 1e-5 R: done", flush=True)
+        if total < args.min_gain * r_fwd:
+            print(f"predicted gain below {args.min_gain:.2%} of R: converged", flush=True)
             break
     good = [h for h in history if not h.get("rejected")]
     best_entry = max(good, key=lambda h: h["response"])

@@ -95,8 +95,9 @@ ruff check --fix . && ruff format .       # fix everything
         mpiexec -n 12 python sn_solve.py forward --save-fluxes DIR
         mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
         python dr_map.py DIR --ranks 12
-        python design.py --step 0.2     # δR-guided design loop (runs/design/<name>/, resumable)
-        python check_design.py --iteration 0 --iteration 18   # OpenMC check of those designs
+        python design.py --step 0.2 --max-cells 20000   # δR-guided design loop (resumable;
+                                        # stops when a step predicts < 0.5% gain)
+        python check_design.py --iteration 0 --iteration 36   # OpenMC check of those designs
 
     The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
@@ -219,13 +220,19 @@ ruff check --fix . && ruff format .       # fix everything
   +4.63/+5.80%, +4.32/+5.49%). About 6 minutes an iteration. With 20% steps it went on to
   surround the target with reflector and moderator (net +5,000 cm3 BeO, +1,200 graphite,
   +1,150 polyethylene, +500 Be, replacing void, water and iron): after 18 iterations the
-  response is x13.4, actual gains within about a point of the predicted ones, and still rising
-  16% a step when the iteration limit stopped it.
+  response is x13.4, actual gains within about a point of the predicted ones. Resumed without
+  the 2,000-cell cap, it converged at iteration 36 (next step predicted 0.50%): x21.0, no step
+  rejected, gains falling from about 10% a step to 0.55%, and the reflector grown to net
+  +14,600 cm3 BeO, +3,000 graphite, +2,100 polyethylene, +880 Be, +240 D2O (replacing 17,300
+  void, 2,500 water, 1,000 iron; 6,699 cells changed).
 - **OpenMC check** (`check_design.py`): the Sn mesh as a voxel model in OpenMC, each cell its
   mixture of real materials, the same isotropic source. Start 5.183e8 +/- 0.26% (the real model
   5.159e8; Sn +0.08%), iteration 18 7.148e9 +/- 0.11% (Sn -2.85%): OpenMC confirms the gain,
-  x13.8 against Sn's x13.4. About 2 minutes a run at 1e7 histories.
-- **Next:** run the loop to convergence; round mixtures to whole materials and buildable shapes;
+  x13.8 against Sn's x13.4. Converged design (iteration 36): 1.1178e10 +/- 0.08% (Sn -2.50%),
+  x21.6 against Sn's x21.0. Where a voxel mixes components that bind the same nuclide (Be metal
+  and BeO, two H tables), the larger component's thermal scattering table is kept. About 2
+  minutes a run at 1e7 histories.
+- **Next:** round mixtures to whole materials and buildable shapes;
   rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG

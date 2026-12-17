@@ -4,7 +4,8 @@ Sn solves have it.
 
 Each voxel's material is its candidates' nuclides mixed by volume fraction (fractions in steps of
 design.py's quantum), with each component's thermal scattering tables; where two components
-bind hydrogen differently, the larger one's table is kept. The response is the U-235 fission
+bind the same nuclide differently (H in water and in polyethylene, Be in the metal and in BeO),
+the larger component's table is kept. The response is the U-235 fission
 rate density over the target voxels, as in sn_solve.py.
 
 ``--real`` runs the continuous-geometry model (model.py) instead, to measure the voxelization.
@@ -16,10 +17,12 @@ Writes runs/design/<name>/openmc-<label>/. Usage:
 """
 
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
 
+import h5py
 import materials as mats
 import numpy as np
 import openmc
@@ -30,6 +33,16 @@ from adjutant import sn
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 QUANTUM = 0.05
+
+
+@functools.cache
+def sab_nuclides(table: str) -> frozenset[str]:
+    """Nuclides a thermal scattering table applies to, from the data library."""
+    for entry in openmc.data.DataLibrary.from_xml().libraries:
+        if entry["type"] == "thermal" and table in entry["materials"]:
+            with h5py.File(entry["path"]) as f:
+                return frozenset(n.decode() for n in f[table].attrs["nuclides"])
+    raise KeyError(f"thermal scattering table {table} is not in the data library")
 
 
 def mixture(components: list[tuple[openmc.Material, float]], name: str) -> openmc.Material | None:
@@ -44,13 +57,14 @@ def mixture(components: list[tuple[openmc.Material, float]], name: str) -> openm
     for nuc, n in sorted(dens.items()):
         out.add_nuclide(nuc, n)
     out.set_density("sum")
-    tables = []
+    tables, bound = [], set()
     for m, _ in sorted(components, key=lambda c: -c[1]):
         for table, _frac in m._sab:
-            if table.startswith("c_H_") and any(t.startswith("c_H_") for t in tables):
+            nucs = sab_nuclides(table)
+            if table in tables or nucs & bound:
                 continue
-            if table not in tables:
-                tables.append(table)
+            tables.append(table)
+            bound |= nucs
     for table in tables:
         out.add_s_alpha_beta(table)
     return out
