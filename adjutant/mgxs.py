@@ -295,14 +295,16 @@ def generic_library(
     threads: int | None = None,
     cwd: str | Path = ".",
 ) -> openmc.mgxs.Library:
-    """Write an infinitely dilute library, every material weighted by ``weighting_spectrum``.
+    """Write a generic library, every material weighted by ``weighting_spectrum``.
 
-    Each material fills its own sphere of radius 1 cm (vacuum outside), diluted so that its total
-    cross section at 0.0253 eV times the radius is ``optical_thickness`` (free-atom, so materials
-    with S(α,β) end up somewhat thicker: water about 1.7 mean free paths). A point source at the
-    centre emits the weighting spectrum, and the tallied cross sections are scaled back to full
-    density. Only the flux shape *within* each group affects a group's cross sections, so the
-    sphere need not be thin; about one mean free path keeps that shape close to the weighting
+    Each material fills its own sphere of radius 1 cm (vacuum outside), its density scaled so that
+    its total cross section at 0.0253 eV times the radius is ``optical_thickness`` (free-atom, so
+    materials with S(α,β) end up somewhat thicker: water about 1.7 mean free paths). Strong
+    absorbers are diluted and thin materials concentrated (air about 2000x). A point source at the
+    centre emits the weighting spectrum, and the tallied cross sections are scaled back to the
+    real density, which is exact: macroscopic cross sections are proportional to density. Only
+    the flux shape *within* each group affects a group's cross sections, so the sphere need not
+    be thin; about one mean free path keeps that shape close to the weighting
     spectrum while giving the scatter matrices enough collisions (a 0.1-mfp sphere leaves 99.5%
     of neutrons uncollided).
     Datasets are named as by ``dataset_name``. Returns the library (loaded), for error checks.
@@ -310,22 +312,22 @@ def generic_library(
     eg = energy_groups(groups)
     e_max = float(eg.group_edges[-1])
     spectrum = weighting_spectrum(e_max)
-    cells, sources, dilution = [], [], {}
+    cells, sources, density_scale = [], [], {}
     for k, mat in enumerate(sorted(materials, key=lambda m: m.id)):
         sigma_t = macroscopic_total(mat, 0.0253)
-        d = min(1.0, optical_thickness / sigma_t)
+        d = optical_thickness / sigma_t
         print(
-            f"m{mat.id} {mat.name}: {sigma_t:.3g} /cm at 0.0253 eV, diluted by {d:.3g}", flush=True
+            f"m{mat.id} {mat.name}: {sigma_t:.3g} /cm at 0.0253 eV, density x {d:.3g}", flush=True
         )
         with warnings.catch_warnings():  # the copy keeps the id, which names its dataset
             warnings.simplefilter("ignore", openmc.IDWarning)
-            diluted = mat.clone()
-            diluted.id = mat.id
-        diluted.set_density("g/cm3", mat.get_mass_density() * d)
-        dilution[mat.id] = d
+            scaled = mat.clone()
+            scaled.id = mat.id
+        scaled.set_density("g/cm3", mat.get_mass_density() * d)
+        density_scale[mat.id] = d
         centre = (4.0 * k, 0.0, 0.0)
         sphere = openmc.Sphere(*centre, r=1.0, boundary_type="vacuum")
-        cells.append(openmc.Cell(fill=diluted, region=-sphere))
+        cells.append(openmc.Cell(fill=scaled, region=-sphere))
         sources.append(
             openmc.IndependentSource(
                 space=openmc.stats.Point(centre),
@@ -352,10 +354,11 @@ def generic_library(
 
     import h5py
 
-    # Undo the dilution: every stored cross section is macroscopic (multiplicities are ratios).
+    # Back to the real density: every stored cross section is macroscopic (multiplicities are
+    # ratios).
     with h5py.File(path, "r+") as f:
         for name, mat in zip(names, lib.domains, strict=True):
-            scale = 1.0 / dilution[mat.id]
+            scale = 1.0 / density_scale[mat.id]
             t = f[name][f"{int(round(ROOM_TEMPERATURE))}K"]
             for key in ("total", "absorption", "scatter_data/scatter_matrix"):
                 t[key][...] = t[key][()] * scale
@@ -372,5 +375,5 @@ def generic_library(
                 "scatter_data/g_max",
             }
             if unknown:
-                raise ValueError(f"{name}: don't know how to undilute {sorted(unknown)}")
+                raise ValueError(f"{name}: don't know how to rescale {sorted(unknown)}")
     return lib

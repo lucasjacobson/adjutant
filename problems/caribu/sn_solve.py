@@ -61,6 +61,11 @@ def main():
         help="library with upscatter dropped (runs/sn/mgxs_noup.h5), as ADVANTG does",
     )
     ap.add_argument(
+        "--library",
+        type=Path,
+        help="OpenMC-format MGXS library to use instead of runs/mgxs/mgxs.h5",
+    )
+    ap.add_argument(
         "--gmres-restart", type=int, default=10, help="Krylov vectors kept per groupset"
     )
     ap.add_argument(
@@ -105,6 +110,8 @@ def main():
     p = np.load(RUNS / "sn" / f"{args.prep}.npz")
     num_groups = len(p["source_rate"])
     library = RUNS / "sn" / "mgxs_noup.h5" if args.no_upscatter else RUNS / "mgxs" / "mgxs.h5"
+    if args.library:
+        library = args.library
     xs = {}
     for name in p["names"]:
         xs[int(name[1:])] = MultiGroupXS()
@@ -139,6 +146,11 @@ def main():
         n_polar=args.polar, n_azimuthal=args.azimuthal, scattering_order=args.order
     )
     first_up = int(p["first_upscatter"])
+    if args.library:
+        up = sn.upscatter_groups(library, [str(n) for n in p["names"]])
+        first_up = -1 if up is None else up
+        if RANK == 0:
+            print(f"library {library}: upscatter from group {first_up}")
     if args.no_upscatter:
         first_up = -1
     first_up = 0 if args.one_groupset else first_up

@@ -1,10 +1,10 @@
 """Generic multigroup library for the δR candidates: runs/mgxs/generic.h5.
 
 Every material in materials.py except U-235 (fissile: δR has no fission term yet) is weighted by
-one fixed spectrum (adjutant.mgxs.weighting_spectrum: Maxwellian, 1/E, fission), at infinite
-dilution, in the same groups as runs/mgxs/mgxs.h5. The base design's materials are included, so
-that δR uses the same kind of data for the material a cell has and the one it might get. The
-transport solves keep the problem-weighted library.
+one fixed spectrum (adjutant.mgxs.weighting_spectrum: Maxwellian, 1/E, fission), its density
+scaled to about one mean free path, in the same groups as runs/mgxs/mgxs.h5. The base design's
+materials are included, so that δR uses the same kind of data for the material a cell has and the
+one it might get. Void needs no data. The transport solves keep the problem-weighted library.
 
 Run mgxs.py first (for the groups). Usage: python generic_mgxs.py [--particles N] [--threads T]
 """

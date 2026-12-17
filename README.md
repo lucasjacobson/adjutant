@@ -54,9 +54,16 @@ ruff check --fix . && ruff format .       # fix everything
     P_N nu-scatter matrix, from which OpenSn derives absorption. Also collapses a response function
     (e.g. a reaction cross section in a detector cell) to groups. `generic_library` makes a
     problem-independent library instead: each material in a 1 cm sphere fed NJOY's standard
-    weighting spectrum (Maxwellian, 1/E, fission), diluted to about one mean free path at
-    0.0253 eV and scaled back, so its cross sections are weighted by that spectrum whatever the
-    problem.
+    weighting spectrum (Maxwellian, 1/E, fission), its density scaled to about one mean free
+    path at 0.0253 eV (diluted for absorbers, concentrated for thin materials such as air) and
+    scaled back, so its cross sections are weighted by that spectrum whatever the problem.
+  - `xslib.py`: a generic library per nuclide, as ADVANTG ships, built once and mixed into any
+    material in Python (Σ = Σ N_i σ_i) and collapsed to a problem's groups, with no OpenMC run
+    per problem. Each entry (a nuclide, or one bound by an S(α,β) table) is built at 256 groups
+    (SCALE-252 plus SCALE-44's edges) and P5 from a ladder of spheres a factor 10 apart in
+    density, each group taken from the densest sphere at most one mean free path thick in it, so
+    strong absorbers and thin gases get collisions in every group. `write_openmc` writes the
+    mixed cross sections for OpenSn (`sn_solve.py --library`).
   - `sn.py`: OpenSn forward and adjoint solves on an ADVANTG-style Cartesian mesh, and
     `write_fluxes`, which dumps each rank's angular fluxes and flux moments.
   - `dr.py`: per-cell sensitivities to the total and scatter cross sections from those dumps,
@@ -137,6 +144,8 @@ ruff check --fix . && ruff format .       # fix everything
   (too thin to collide even at full density) and gadolinium and boron (diluted 1000x and 100x for
   their thermal absorption, so fast neutrons rarely scatter), whose effect is mostly absorption.
   Water -> iron in the test cell: δR -8.03% with it, -7.94% with the problem-weighted library.
+  Densities may now go above full density too: air (x1930) drops from 105% to 5%, aluminium,
+  Zircaloy, graphite and heavy water to 2-4%.
 - **δR map, all candidates** (108 s from the saved fluxes). The largest gains are reflectors in
   the void just behind the target: polyethylene +28% per cell, water +21%, iron +8%. Strong
   absorbers are far past first order (gadolinium in the moderator: -35,000%, an impossible
@@ -154,7 +163,16 @@ ruff check --fix . && ruff format .       # fix everything
   include 2ℓ+1, and ADVANTG's adjoint source leaves out the tally's 1/volume. Denovo's
   `diagonal` transport correction is taken to be the usual one (σs,P4 within-group taken off
   the total and the within-group moments); leaving it out moves δR by under 0.3%.
-- **Next:** let a material be concentrated above full density in the generic library (air).
+- **Per-nuclide generic library** (`xslib.py`, prototype). Mixing nuclides reproduces water,
+  air and borated polyethylene built directly to within 0.9% in every group (resonance groups,
+  where a nuclide alone shields itself differently). The density ladder takes Gd-157's and
+  Cd-113's scatter-matrix entries from 100% to a 10-12% median at 20,000 histories per group.
+  Caribu's 33 entries take 350 s at 100,000 per group; the OpenSn forward solve with the mixed
+  library gives 5.293e8, +2.6% on OpenMC, against -1.7% with the problem-weighted library and
+  +1.9% for ADVANTG with its own. The main difference is probably iron's self-shielding: its
+  total in the 25-100 keV group is 42% above the problem-weighted value.
+- **Next:** build the per-nuclide library for every nuclide (about 570 entries, a few hours,
+  once) and make it the default for δR and the solves.
 
 ## Notes carried over from PADVANTG
 
