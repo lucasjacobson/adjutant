@@ -96,6 +96,7 @@ ruff check --fix . && ruff format .       # fix everything
         mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
         python dr_map.py DIR --ranks 12
         python design.py --step 0.2     # δR-guided design loop (runs/design/<name>/, resumable)
+        python check_design.py --iteration 0 --iteration 18   # OpenMC check of those designs
 
     The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
@@ -215,9 +216,17 @@ ruff check --fix . && ruff format .       # fix everything
   +32% and gave +0.23%. Fractions under a trust region on the cell's optical-thickness change
   (0.5) fix that: the first three steps put graphite (90%) in six cells just behind the target,
   +14.7% in all, each step's actual gain about 0.8 of the predicted (+5.06/+6.50%,
-  +4.63/+5.80%, +4.32/+5.49%). About 6 minutes an iteration.
-- **Next:** run the loop to convergence and check the design with OpenMC; rebuild from
-  ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
+  +4.63/+5.80%, +4.32/+5.49%). About 6 minutes an iteration. With 20% steps it went on to
+  surround the target with reflector and moderator (net +5,000 cm3 BeO, +1,200 graphite,
+  +1,150 polyethylene, +500 Be, replacing void, water and iron): after 18 iterations the
+  response is x13.4, actual gains within about a point of the predicted ones, and still rising
+  16% a step when the iteration limit stopped it.
+- **OpenMC check** (`check_design.py`): the Sn mesh as a voxel model in OpenMC, each cell its
+  mixture of real materials, the same isotropic source. Start 5.183e8 +/- 0.26% (the real model
+  5.159e8; Sn +0.08%), iteration 18 7.148e9 +/- 0.11% (Sn -2.85%): OpenMC confirms the gain,
+  x13.8 against Sn's x13.4. About 2 minutes a run at 1e7 histories.
+- **Next:** run the loop to convergence; round mixtures to whole materials and buildable shapes;
+  rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
 
