@@ -13,8 +13,14 @@ its source. Its flux is the adjoint flux with directions reversed (psi+_g(r, W) 
     forward  R = sum_g response_g x integral over target of phi_g
     adjoint  R = sum_g source_density_g x integral over source of phi+_g
 
+--save-fluxes DIR writes each rank's angular fluxes (OpenSn's file), flux moments and the
+quadrature's operators to DIR/<mode>_<rank>, for adjutant.dr_rz; the adjoint's are written as solved
+(reversed directions and groups). --substitute MAT RMIN RMAX XMIN XMAX DENSITY fills the cells whose
+centres lie in that ring with material MAT at DENSITY times its own (0 = void), for checking δR.
+Each run also writes runs/sn/rz/mesh-r<K>.npz: nodes, material ids [ir, ix], source and response.
+
 Usage: mpiexec -n N python sn_rz.py forward|adjoint [--polar P] [--azimuthal A] [--order L]
-       [--refine K] [--tol T]
+       [--refine K] [--tol T] [--save-fluxes DIR] [--substitute ...]
 """
 
 import argparse
@@ -101,6 +107,11 @@ def main():
     ap.add_argument("--tol", type=float, default=1e-6)
     ap.add_argument("--no-tgdsa", action="store_true")
     ap.add_argument("--prep", default="prep-c2", help="runs/sn/<PREP>.npz for spectra and response")
+    ap.add_argument("--save-fluxes", metavar="DIR")
+    ap.add_argument(
+        "--substitute", nargs=6, type=float, metavar=("MAT", "RMIN", "RMAX", "XMIN", "XMAX", "D")
+    )
+    ap.add_argument("--tag", default="", help="suffix of the result file name")
     args = ap.parse_args()
     t0 = time.time()
 
@@ -113,6 +124,16 @@ def main():
     geom = caribu.geometry_rz()
     ids = sn.material_ids(geom, x, r, np.array([-1e-3, 1e-3]))[:, :, 0].T  # [ir, ix]
     cr, cx = sn.cell_centres(r), sn.cell_centres(x)
+    base_ids = ids.copy()
+    sub = None
+    if args.substitute:
+        mat, r0, r1, x0, x1, dens = args.substitute
+        mat = int(mat)
+        sel = np.ix_((cr > r0) & (cr < r1), (cx > x0) & (cx < x1))
+        sub = (mat, dens)
+        ids[sel] = 2000 + mat  # a block id of its own
+        if RANK == 0:
+            print(f"substituting m{mat} x {dens} in {ids[sel].size} cells")
     mesh = OrthogonalMeshGenerator(node_sets=[list(r), list(x)], coord_sys="cylindrical").Execute()
     mesh.SetBlockIDFromFunction(
         lambda c, _old: int(ids[np.abs(cr - c.x).argmin(), np.abs(cx - c.y).argmin()])
@@ -120,7 +141,9 @@ def main():
 
     adjoint = args.mode == "adjoint"
     library = LIBRARY
-    used = [int(i) for i in np.unique(ids)]
+    used = [int(i) for i in np.unique(ids) if i < 2000]
+    if sub and sub[0] not in used:
+        used.append(sub[0])
     if adjoint:
         OUT.mkdir(parents=True, exist_ok=True)
         library = OUT / "njoy-adjoint.h5"
@@ -134,6 +157,15 @@ def main():
             xs[i].LoadFromOpenSn(str(RUNS / "sn" / "void.xs"))
         else:
             xs[i].LoadFromOpenMC(str(library), f"m{i}", 294.0)
+    if sub:
+        b = 2000 + sub[0]
+        xs[b] = MultiGroupXS()
+        if sub[0] == sn.VOID:
+            xs[b].LoadFromOpenSn(str(RUNS / "sn" / "void.xs"))
+        else:
+            xs[b].LoadFromOpenMC(str(library), f"m{sub[0]}", 294.0)
+            xs[b].Scale(sub[1])
+    xs = {i: x_ for i, x_ in xs.items() if i in np.unique(ids)}
 
     source_density = p["source_rate"] / volume(SOURCE)
     response = caribu.u235_atom_density() * np.load(RUNS / "mgxs" / "njoy-response.npz")["sigma"]
@@ -167,6 +199,7 @@ def main():
         groupsets=sets,
         xs_map=[{"block_ids": [i], "xs": x_} for i, x_ in xs.items()],
         volumetric_sources=[src],
+        options={"save_angular_flux": bool(args.save_fluxes)},
         boundary_conditions=[
             {"name": "rmin", "type": "reflecting"},
             {"name": "rmax", "type": "vacuum"},
@@ -184,14 +217,39 @@ def main():
     balance = solver.ComputeBalanceTable()
     at_src = sn.volume_integrals(problem, region(SOURCE))
     at_tgt = sn.volume_integrals(problem, region(TARGET))
+    if args.save_fluxes:
+        out_dir = Path(args.save_fluxes)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        prefix = out_dir / f"{args.mode}_"
+        problem.WriteAngularFluxes(str(prefix))
+        np.savez(
+            f"{prefix}phi{RANK}.npz",
+            phi=np.array(problem.GetPhiNewLocal(), dtype=float),
+            ell=np.array([h.ell for h in quad.GetMomentToHarmonicsIndexMap()]),
+            m2d=np.array(quad.GetMomentToDiscreteOperator(), dtype=float),
+            d2m=np.array(quad.GetDiscreteToMomentOperator(), dtype=float),
+            omega=np.array([[o.x, o.y, o.z] for o in quad.omegas]),
+            weight=np.array(quad.weights),
+            reversed=adjoint,
+        )
     if adjoint:
         estimate = float(np.dot(source_density, at_src[::-1]))
     else:
         estimate = float(np.dot(response, at_tgt))
     if RANK == 0:
         OUT.mkdir(parents=True, exist_ok=True)
-        tag = f"{args.mode}-p{args.polar}a{args.azimuthal}P{args.order}r{k}"
+        tag = f"{args.mode}-p{args.polar}a{args.azimuthal}P{args.order}r{k}{args.tag}"
         np.savez(OUT / f"{tag}.npz", at_source=at_src, at_target=at_tgt, estimate=estimate)
+        np.savez(
+            OUT / f"mesh-r{k}.npz",
+            r=r,
+            x=x,
+            ids=base_ids,
+            source=np.array(SOURCE),
+            target=np.array(TARGET),
+            source_density=source_density,
+            response=response,
+        )
         print(
             f"\n{args.mode}: {ids.size} cells ({len(cr)} r x {len(cx)} x), {groups} groups, "
             f"{args.polar}x{args.azimuthal} quadrature, P{args.order}, {len(sets)} groupsets, "
