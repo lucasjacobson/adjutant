@@ -12,7 +12,11 @@ Writes runs/design/<name>/plots/:
 Rejected iterations (their files hold the proposal that was turned down) are left out; the
 response panel marks them.
 
+With --geometry rz (a design.py --geometry rz run) the slices are one section through the beam
+axis, r mirrored about it: fractions-rz.png, mix-rz.png, mix-rz.gif and volumes.png.
+
 Usage: python plot_design.py [--name loop] [--prep prep-c2] [--iterations 0 3 9 18 27 36]
+       [--geometry xyz|rz]
 """
 
 import argparse
@@ -82,7 +86,7 @@ plt.rcParams.update(
 
 def boxes(ax, p, plane, labels=True):
     """Outline the beam-target source and the U-235 target on a slice."""
-    a, b = {"xy": (0, 2), "xz": (0, 4)}[plane]
+    a, b = {"xy": (0, 2), "xz": (0, 4), "rz": (0, 2)}[plane]
     for key, label in (("source_box", "source"), ("target_box", "target")):
         bx = p[key]
         ax.add_patch(
@@ -135,6 +139,11 @@ def spread(ys, gap):
 
 def slice_of(frac, p, plane):
     """Fractions on the mid-plane cell layer: [i, j, candidate] and the two edge arrays."""
+    if plane == "rz":
+        # [ir, ix, 1, c] mirrored about the axis: the section through it, [ix, -r..r, c].
+        fr = frac[:, :, 0, :]
+        both = np.concatenate([fr[::-1], fr], axis=0).transpose(1, 0, 2)
+        return both, p["x"], np.concatenate([-p["r"][::-1], p["r"][1:]])
     if plane == "xy":
         k = np.searchsorted(p["z"], 0.0) - 1
         return frac[:, :, k, :], p["x"], p["y"]
@@ -165,12 +174,33 @@ def main():
     ap.add_argument("--name", default="loop")
     ap.add_argument("--prep", default="prep-c2")
     ap.add_argument("--iterations", type=int, nargs="+", default=[0, 3, 9, 18, 27, 36])
+    ap.add_argument("--geometry", choices=["xyz", "rz"], default="xyz", help="as design.py")
     args = ap.parse_args()
+    rz = args.geometry == "rz"
+    main_plane = "rz" if rz else "xy"
+    planes = ("rz",) if rz else ("xy", "xz")
+    across = {"xy": "y", "xz": "z", "rz": "r"}
+    section = {
+        "xy": "the z = 0 mid-plane",
+        "xz": "the y = 0 mid-plane",
+        "rz": "a section through the beam axis (r mirrored)",
+    }
 
     run = RUNS / "design" / args.name
     out = run / "plots"
     out.mkdir(exist_ok=True)
     p = np.load(RUNS / "sn" / f"{args.prep}.npz")
+    if rz:
+        import model as caribu
+
+        m = np.load(RUNS / "sn" / "rz" / "mesh-r1.npz")
+        rt = caribu.R_TARGET
+        p = {
+            "r": m["r"],
+            "x": m["x"],
+            "source_box": np.array([0.55, 1.05, -1.0, 1.0, -1.0, 1.0]),
+            "target_box": np.array([7.4, 7.9, -rt, rt, -rt, rt]),
+        }
     history = json.loads((run / "history.json").read_text())
     r0 = history[0]["response"]
     gain = {h["iteration"]: h["response"] / r0 for h in history}
@@ -181,7 +211,11 @@ def main():
     fracs = {i: np.load(run / f"iter-{i:02d}-frac.npy") for i in acc}
     candidates = sorted(NAMES)
     assert fracs[0].shape[-1] == len(candidates)
-    vol = np.einsum("i,j,k->ijk", *(np.diff(p[a]) for a in "xyz"))
+    if rz:
+        ring = np.pi * np.diff(p["r"] ** 2)
+        vol = (ring[:, None] * np.diff(p["x"])[None, :])[..., None]
+    else:
+        vol = np.einsum("i,j,k->ijk", *(np.diff(p[a]) for a in "xyz"))
     volumes = np.array([np.einsum("ijk,ijkc->c", vol, fracs[i]) for i in acc])
     used = [
         c
@@ -204,29 +238,31 @@ def main():
         layout="constrained",
     )
     for r, it in enumerate(its):
-        f2d, e1, e2 = slice_of(fracs[it], p, "xy")
+        f2d, e1, e2 = slice_of(fracs[it], p, main_plane)
         for c_i, c in enumerate(used):
             ax = axs[r, c_i]
             im = ax.pcolormesh(e1, e2, f2d[..., c].T, cmap=RAMP, vmin=0, vmax=1, rasterized=True)
-            boxes(ax, p, "xy", labels=False)
-            setup(ax, e1, e2, "xy")
+            boxes(ax, p, main_plane, labels=False)
+            setup(ax, e1, e2, main_plane)
             if r == 0:
                 ax.set_title(NAMES[candidates[c]], fontsize=9)
             if c_i == 0:
-                ax.set_ylabel(f"iteration {it}\nR x{gain[it]:.1f}\ny [cm]", fontsize=8)
+                ax.set_ylabel(
+                    f"iteration {it}\nR x{gain[it]:.1f}\n{across[main_plane]} [cm]", fontsize=8
+                )
             if r == len(its) - 1:
                 ax.set_xlabel("x [cm]")
     cb = fig.colorbar(im, ax=axs, shrink=0.4, pad=0.01, aspect=30)
     cb.set_label("volume fraction")
     cb.outline.set_visible(False)
     fig.suptitle(
-        "Volume fraction of each material on the z = 0 mid-plane (beam along +x; outlines:"
+        f"Volume fraction of each material on {section[main_plane]} (beam along +x; outlines:"
         " source left, target right)",
         x=0.01,
         ha="left",
         fontsize=11,
     )
-    fig.savefig(out / "fractions-xy.png", dpi=150, bbox_inches="tight")
+    fig.savefig(out / f"fractions-{main_plane}.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
     # 2. Blended material map per iteration, both mid-planes.
@@ -234,7 +270,7 @@ def main():
         Patch(fc=SLOTS.get(candidates[c], OTHER), ec="none", label=NAMES[candidates[c]])
         for c in used
     ] + [Patch(fc="white", ec="#cccccc", label="void")]
-    for plane in ("xy", "xz"):
+    for plane in planes:
         n = len(its)
         cols = min(n, 3)
         rows = -(-n // cols)
@@ -251,7 +287,7 @@ def main():
         for ax in axs[n:]:
             ax.set_visible(False)
         for ax in axs[:n:cols]:
-            ax.set_ylabel(f"{plane[1]} [cm]")
+            ax.set_ylabel(f"{across[plane]} [cm]")
         for ax in axs[max(0, n - cols) : n]:
             ax.set_xlabel("x [cm]")
         fig.legend(
@@ -261,9 +297,8 @@ def main():
             frameon=False,
             bbox_to_anchor=(0.5, -0.02),
         )
-        other = "z" if plane == "xy" else "y"
         fig.suptitle(
-            f"Material mix on the {other} = 0 mid-plane; colours blend by volume fraction",
+            f"Material mix on {section[plane]}; colours blend by volume fraction",
             x=0.01,
             ha="left",
             fontsize=11,
@@ -336,25 +371,25 @@ def main():
 
     # 4. Animation of the blended x-y slice through every iteration.
     fig, ax = plt.subplots(figsize=(5.2, 5.6))
-    f2d, e1, e2 = slice_of(fracs[0], p, "xy")
+    f2d, e1, e2 = slice_of(fracs[0], p, main_plane)
     mesh = ax.pcolormesh(e1, e2, blend(f2d, candidates).transpose(1, 0, 2))
-    boxes(ax, p, "xy")
-    setup(ax, e1, e2, "xy")
+    boxes(ax, p, main_plane)
+    setup(ax, e1, e2, main_plane)
     ax.set_xlabel("x [cm]")
-    ax.set_ylabel("y [cm]")
+    ax.set_ylabel(f"{across[main_plane]} [cm]")
     title = ax.set_title("", loc="left", fontsize=10)
     fig.legend(handles=legend, loc="lower center", ncol=5, frameon=False, fontsize=8)
     fig.tight_layout(rect=(0, 0.08, 1, 1))
 
     def frame(i):
-        f, _, _ = slice_of(fracs[i], p, "xy")
+        f, _, _ = slice_of(fracs[i], p, main_plane)
         mesh.set_array(blend(f, candidates).transpose(1, 0, 2))
-        title.set_text(f"z = 0 mid-plane, iteration {i}: R x{gain[i]:.1f}")
+        title.set_text(f"iteration {i}: R x{gain[i]:.1f}")
         return mesh, title
 
     frames = acc + [last] * 8
     FuncAnimation(fig, frame, frames=frames, blit=False).save(
-        out / "mix-xy.gif", writer=PillowWriter(fps=4), dpi=110
+        out / f"mix-{main_plane}.gif", writer=PillowWriter(fps=4), dpi=110
     )
     plt.close(fig)
     print(f"wrote {out}")

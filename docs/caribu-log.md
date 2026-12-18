@@ -423,6 +423,17 @@ reaching ×23.9 by iteration 8 (7.6 minutes), then had three rejections in a row
 | Final gain, OpenMC | ×28.16 | ×29.03 |
 | Sn vs OpenMC, final design | −0.65% | −2.24% |
 
+![r-z run: material mix on a section through the beam axis at iterations 0, 4, 6, 7, 8 and 20](img/rz-mix.png)
+
+![r-z run: net volume change of each material, and the response; crosses mark rejected steps](img/rz-volumes.png)
+
+Each material's fraction, per iteration: [img/rz-fractions.png](img/rz-fractions.png). The design
+grew from the target outward: polyethylene behind and around the target by iteration 7, then in
+one step (8) BeO filled nearly all the free volume, nearly all the water went, Be lined the beam tube and
+D2O sat in front of the target. Later steps traded BeO at the outer edge for polyethylene, leaving
+a BeO body inside a polyethylene skin, and removed the iron frame. The same idea as the 3D design
+(section 5.1): a BeO reflector with polyethylene and D2O moderating close to the target.
+
 OpenMC check (`check_design.py --geometry rz`, the design as nested rings, 10⁷ histories): start
 5.185e8 ± 0.27% (Sn +0.12%), iteration 20 1.505e10 ± 0.09% (Sn −2.24%). The two geometries
 differ, so ×29.0 and ×28.2 are not directly comparable, but both land near ×28–29, and the r-z
@@ -455,7 +466,6 @@ designs are axisymmetric by construction, which a lathe can make.
 
 - Rerun the adaptive loop with the fixed growth and stopping rules (section 5.1) to measure them.
   The r-z run (section 5.2) used them; a 3D rerun would isolate their effect.
-- Plots of r-z designs (`plot_design.py` handles 3D only).
 - Round the converged mixtures to whole materials and buildable shapes, and re-check with OpenMC.
 - Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
 - Shield each δR substitution for the cell it fills (the cell's chord as escape term).
