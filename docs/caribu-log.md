@@ -2,7 +2,7 @@
 
 A record of what was run on the caribu test problem, what was tried, what worked, what didn't,
 and why the code looks the way it does. Written 2026-12-17, covering the work from 2026-12-15 to
-2026-12-17. The README holds the current status and how to run things; this file keeps the
+2026-12-18. The README holds the current status and how to run things; this file keeps the
 reasoning and the cases behind it.
 
 ## 1. Goal
@@ -16,7 +16,8 @@ Short answer, as of this log: yes. On caribu the open-source chain reproduces th
 answer to about 0.5%, and a δR-guided loop with an adaptive trust region raised the response
 ×28.0, which OpenMC confirms (×28.2). The first, fixed-limit loop stopped at ×21 (OpenMC ×21.6).
 On a cylindrical (r-z) version of the problem the same loop reaches ×28.3 (OpenMC ×29.0) in 19
-minutes instead of almost 4 hours.
+minutes instead of almost 4 hours. Rounded to whole materials and read as five turned parts, that design
+keeps ×28.1 in OpenMC.
 
 ## 2. Environment
 
@@ -439,6 +440,44 @@ OpenMC check (`check_design.py --geometry rz`, the design as nested rings, 10⁷
 differ, so ×29.0 and ×28.2 are not directly comparable, but both land near ×28–29, and the r-z
 designs are axisymmetric by construction, which a lathe can make.
 
+### 5.3 A buildable version of the r-z design
+
+The r-z design (section 5.2) is rings of fractional mixtures. `buildable.py` turns it into whole
+materials in stages and re-solves each; `check_design.py --geometry rz` checks them in OpenMC
+(10⁷ histories; gain on the OpenMC start, 5.185e8):
+
+| Stage | Parts | Profile steps | Sn R | OpenMC R | × start (OpenMC) | Sn vs OpenMC |
+|---|---|---|---|---|---|---|
+| Fractional (iteration 20) | — | — | 1.4713e10 | 1.5050e10 ± 0.09% | ×29.03 | −2.24% |
+| Rounded: each cell's largest component | 16 | 61 | 1.4456e10 | 1.4789e10 ± 0.09% | ×28.52 | −2.25% |
+| Smoothed: 3×3 majority, then parts under 4 cells merged | 10 | 57 | 1.4412e10 | 1.4782e10 ± 0.11% | ×28.51 | −2.50% |
+| Five turned parts | 5 | 7 | 1.4363e10 | 1.4587e10 ± 0.09% | ×28.14 | −1.53% |
+
+1,025 of the 1,161 cells already had one material at 75% or more, so rounding costs only 1.7%.
+A part is a connected region of one material; in r-z it is a solid of revolution with a stepped
+profile, and the profile steps count how many changes of radius a lathe would cut.
+
+![Fractional, rounded, smoothed and five-part designs on a section through the beam axis](img/rz-build-mix.png)
+
+The five parts (`parametric.py`, dimensions on mesh planes, in cm; the frozen source, beam tube
+and target are unchanged):
+
+| Part | Shape | Volume | Mass |
+|---|---|---|---|
+| BeO body | fills the free volume inside the skin | 38,700 cm³ | 117 kg |
+| Polyethylene skin | r > 19.4, x < −17.1 and x > 18.0 | 23,500 cm³ (both PE parts) | 22 kg (both) |
+| Be sleeve | on the beam tube, r < 5.64, −8.3 < x < 1.05 | 525 cm³ | 1.0 kg |
+| Polyethylene moderator | r < 7.05, 1.05 < x < 9.9, around the target | (above) | (above) |
+| D2O disc | r < 5.64, 4.5 < x < 7.4, against the target | 286 cm³ | 0.3 kg |
+
+`parametric.py` then tried to tune the nine dimensions with δR: the predicted change of moving
+each by one mesh plane is the sum of δR over the cells that change material. The three best moves
+(moderator one plane longer, moderator one ring wider, D2O disc one plane thicker) were predicted
+at +1.1%, +1.1% and +0.8% and gave −0.33%, −0.40% and −0.28%. A one-plane move swaps 9–24 cells
+whole, far outside where first order holds (section 5.2's full-density case gave 0.44 of its
+prediction), and the design sits near a local optimum where the true first-order change is small.
+So the five-part design is kept as read off the smoothed one.
+
 ## 6. Dead ends and why
 
 | Tried | Why it was dropped |
@@ -451,6 +490,7 @@ designs are axisymmetric by construction, which a lathe can make.
 | Monte Carlo generic libraries | Noise, and self-shielded resonance peaks |
 | Whole-cell swaps in the design loop | First order fails: Gd predicted +32%, gave +0.23% |
 | Fixed step budget and τ | Stopped at ×21 where the adaptive loop reached ×28 (section 5) |
+| Tuning part dimensions with δR | Whole-material one-plane moves: predicted about +1%, lost about 0.3% (section 5.3) |
 
 ## 7. Caveats
 
@@ -458,15 +498,16 @@ designs are axisymmetric by construction, which a lathe can make.
   Agreement at the few-tenths-of-a-percent level is partly fortunate.
 - **Mixed cells:** they are mixed linearly in macroscopic cross sections, with no re-shielding
   for the mixture; δR substitutions are not shielded for the cell they fill either.
-- **Not a buildable design:** the design is voxels with fractional mixtures. A buildable one
-  needs whole materials and manufacturable shapes.
+- **Buildable, but unconstrained:** the five-part r-z design (section 5.3) is made of whole
+  materials in turned shapes, but nothing limits its mass or cost: it fills the whole volume,
+  with 117 kg of BeO. No tolerances, gaps, cladding or supports are modelled.
 - **No fission term in δR:** U-235 is not a candidate.
 
 ## 8. Open items
 
 - Rerun the adaptive loop with the fixed growth and stopping rules (section 5.1) to measure them.
   The r-z run (section 5.2) used them; a 3D rerun would isolate their effect.
-- Round the converged mixtures to whole materials and buildable shapes, and re-check with OpenMC.
+- Design constraints: limit mass, cost or a material's amount, or keep volumes clear.
 - Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
 - Shield each δR substitution for the cell it fills (the cell's chord as escape term).
 - A second test problem, e.g. reducing a dose behind a shield, to show the method isn't tuned to

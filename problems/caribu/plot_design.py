@@ -203,7 +203,9 @@ def main():
         }
     history = json.loads((run / "history.json").read_text())
     r0 = history[0]["response"]
-    gain = {h["iteration"]: h["response"] / r0 for h in history}
+    # A run may give each design its gain on some other start, and a label (buildable.py).
+    gain = {h["iteration"]: h.get("gain", h["response"] / r0) for h in history}
+    label = {h["iteration"]: h.get("label", f"iteration {h['iteration']}") for h in history}
     # A rejected iteration's file holds the proposal that was turned down: plot accepted ones.
     acc = [h["iteration"] for h in history if not h.get("rejected")]
     rejected = [h["iteration"] for h in history if h.get("rejected")]
@@ -248,7 +250,7 @@ def main():
                 ax.set_title(NAMES[candidates[c]], fontsize=9)
             if c_i == 0:
                 ax.set_ylabel(
-                    f"iteration {it}\nR x{gain[it]:.1f}\n{across[main_plane]} [cm]", fontsize=8
+                    f"{label[it]}\nR x{gain[it]:.1f}\n{across[main_plane]} [cm]", fontsize=8
                 )
             if r == len(its) - 1:
                 ax.set_xlabel("x [cm]")
@@ -272,7 +274,7 @@ def main():
     ] + [Patch(fc="white", ec="#cccccc", label="void")]
     for plane in planes:
         n = len(its)
-        cols = min(n, 3)
+        cols = 2 if n == 4 else min(n, 3)
         rows = -(-n // cols)
         fig, axs = plt.subplots(
             rows, cols, figsize=(3.3 * cols, 3.3 * rows + 0.6), sharex=True, sharey=True
@@ -283,7 +285,7 @@ def main():
             ax.pcolormesh(e1, e2, blend(f2d, candidates).transpose(1, 0, 2), rasterized=True)
             boxes(ax, p, plane)
             setup(ax, e1, e2, plane)
-            ax.set_title(f"iteration {it}: R x{gain[it]:.1f}", fontsize=9, loc="left")
+            ax.set_title(f"{label[it]}: R x{gain[it]:.1f}", fontsize=9, loc="left")
         for ax in axs[n:]:
             ax.set_visible(False)
         for ax in axs[:n:cols]:

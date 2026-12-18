@@ -105,6 +105,9 @@ ruff check --fix . && ruff format .       # fix everything
         mpiexec -n 12 python sn_rz.py adjoint
         python design.py --geometry rz --name rz    # design loop on the r-z mesh
         python check_design.py --geometry rz --name rz --iteration 0 --iteration 20
+        python buildable.py                         # whole materials, then five turned parts
+        python check_design.py --geometry rz --name rz-build --iteration 1 --iteration 3
+        python plot_design.py --geometry rz --name rz-build --iterations 0 1 2 3
 
     The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
@@ -262,7 +265,14 @@ The full record of what was run on caribu, what was tried and why, is in
   agrees with re-solves to 2-3% for small changes. The design loop on it (`design.py --geometry
   rz`) converged in 21 iterations and 19 minutes (3D: 224) at x28.34 in Sn, x29.03 in OpenMC
   (1.505e10 +/- 0.09%, Sn -2.24%). See [docs/caribu-log.md](docs/caribu-log.md), section 5.2.
-- **Next:** round mixtures to whole materials and buildable shapes;
+- **Buildable design** (`buildable.py`, `parametric.py`): the r-z design rounded to each cell's
+  largest material, smoothed, then read as five turned parts (a BeO body, a polyethylene skin, a
+  Be sleeve on the beam tube, a polyethylene moderator and a D2O disc before the target) keeps
+  x28.1 in OpenMC (1.459e10 +/- 0.09%, Sn -1.53%), 97% of the fractional design's x29.0. About
+  117 kg of BeO, 22 kg of polyethylene, 1 kg of Be. Tuning the five parts' dimensions with δR
+  found nothing: whole-material moves of one mesh plane predicted about +1% and lost about 0.3%.
+  See [docs/caribu-log.md](docs/caribu-log.md), section 5.3.
+- **Next:** design constraints (mass, cost, keep-out volumes); a second test problem;
   rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
