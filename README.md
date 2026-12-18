@@ -81,6 +81,13 @@ ruff check --fix . && ruff format .       # fix everything
   - `advantg.py`: the same sensitivities from an ADVANTG run instead (Denovo's angular fluxes,
     written with `denovo_write_angular_flux true`), with ADVANTG's own working library (GIP) as
     Denovo used it, so `dr.py` makes a δR map from either solver.
+  - `dr_rz.py`: the same for OpenSn's r-z solver (physical 2πr mass matrices; the adjoint from a
+    transposed forward solve).
+  - `design.py`: the δR-guided design loop, independent of the problem: fractional moves under
+    an adaptive trust region, mass limits, excluded materials and keep-out regions. A problem
+    supplies a `Problem` (start material map, frozen cells, cell volumes and chords, densities,
+    and `solve` and `dr_map` callables); `add_arguments` gives its script the loop's options and
+    `run` does the rest. `problems/caribu/design.py` is the example.
 - `problems/`: test problems, each an OpenMC model with scripts to run it; outputs go in its
   `runs/` (gitignored). Each is described in its `model.py`.
   - `caribu/`: a D-D neutron source in a water moderator, behind which a U-235 target's fission
@@ -280,7 +287,10 @@ The full record of what was run on caribu, what was tried and why, is in
   BeO for Be metal. Without Be or BeO the best is x21.8, at 50 kg or at 462 kg (an unlimited run
   built a copper and iron reflector that gains nothing). See
   [docs/caribu-log.md](docs/caribu-log.md), section 5.4.
-- **Next:** make the constrained designs buildable; a second test problem; rebuild from
+- **Design loop in the package** (`adjutant/design.py`): the loop moved out of
+  `problems/caribu/design.py`, which now only defines the caribu problem, so other problems can
+  share it. Short reruns reproduce the earlier caribu runs (r-z, r-z at 50 kg, 3D).
+- **Next:** a second test problem; make the constrained designs buildable; rebuild from
   ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
