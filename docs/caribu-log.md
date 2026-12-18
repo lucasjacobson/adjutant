@@ -17,7 +17,8 @@ answer to about 0.5%, and a δR-guided loop with an adaptive trust region raised
 ×28.0, which OpenMC confirms (×28.2). The first, fixed-limit loop stopped at ×21 (OpenMC ×21.6).
 On a cylindrical (r-z) version of the problem the same loop reaches ×28.3 (OpenMC ×29.0) in 19
 minutes instead of almost 4 hours. Rounded to whole materials and read as five turned parts, that design
-keeps ×28.1 in OpenMC.
+keeps ×28.1 in OpenMC. Limited to 50 kg (from 145) it keeps ×26.8; without beryllium the best is
+about ×21.8.
 
 ## 2. Environment
 
@@ -478,6 +479,53 @@ whole, far outside where first order holds (section 5.2's full-density case gave
 prediction), and the design sits near a local optimum where the true first-order change is small.
 So the five-part design is kept as read off the smoothed one.
 
+### 5.4 Design constraints
+
+`design.py` now takes limits (section 5.2's mesh, OpenMC checks on the ring model, 10⁷ histories;
+gain on the OpenMC start, 5.185e8):
+
+- `--max-mass KG`: mass of everything in the free cells; `--mass-of ID KG` for one material.
+- `--exclude ID ...`: no cell may move toward these candidates.
+- `--keep-out R0 R1 X0 X1` (3D: six numbers): cells inside keep their start material.
+
+A mass limit enters the proposal as a multiplier λ: cells are ranked by df × δR − λ × (mass
+change), and the smallest λ that meets the limit is found by bisection. If the moves the step
+budget allows still break a limit, the moves that free mass are taken first and any that would
+break it are skipped. Near the limit the loop trades mass: it takes a little response out of a
+cell far from the target to put the mass in one close to it. Tested offline on the r-z run's
+final δR map: every limit holds, and a 5 kg cut below the current mass costs almost none of the
+predicted gain.
+
+The start design has 35.2 kg in the free cells (15 kg of water, 20 kg of iron frame).
+
+| Run | Limits | Iterations (rejected) | Minutes | Mass in free cells | Sn × start | OpenMC R | OpenMC × start | Sn vs OpenMC |
+|---|---|---|---|---|---|---|---|---|
+| `rz` (section 5.2) | none | 21 (5) | 19 | 145 kg (124 BeO, 19 PE, 2 Be) | ×28.34 | 1.505e10 ± 0.09% | ×29.03 | −2.24% |
+| `rz-50kg` | ≤ 50 kg | 20 (4) | 16 | 50.0 kg (25 Be, 15 PE, 9.5 BeO, 0.4 D2O) | ×26.12 | 1.390e10 ± 0.08% | ×26.81 | −2.46% |
+| `rz-nobe` | no Be, no BeO | 22 (7) | 18 | 462 kg (291 Cu, 156 Fe, 9.5 graphite, 2.7 PE, 2.5 D2O) | ×21.34 | 1.133e10 ± 0.08% | ×21.85 | −2.23% |
+| `rz-nobe-50kg` | no Be or BeO, ≤ 50 kg | 21 (6) | 15 | 50.0 kg (23 PE, 14 D2O, 13 graphite) | ×20.89 | 1.131e10 ± 0.10% | ×21.81 | −4.08% |
+
+What they show:
+
+- **Mass is cheap to cut.** A third of the mass keeps 92% of the gain (×26.8 against ×29.0). With
+  mass limited, the loop swaps most of the BeO for beryllium metal, which is 40% lighter for a
+  similar reflector, and leaves the outer volume empty.
+- **Beryllium is worth about ×7.** Without Be or BeO the best is about ×21.8.
+- **Without a limit, the loop wastes mass.** The Be-free run without a mass limit built a 450 kg
+  copper and iron reflector, and it gains nothing over the 50 kg Be-free design (×21.85 against
+  ×21.81). Unconstrained designs are worth a mass limit even when mass is not the concern.
+- **Sn error:** the Be-free 50 kg design, with much D2O and graphite and partly filled cells, has
+  the largest Sn error so far, −4.1%.
+
+![50 kg limit](img/rz-50kg-mix.png)
+
+![No Be or BeO, no mass limit](img/rz-nobe-mix.png)
+
+![No Be or BeO, 50 kg limit](img/rz-nobe-50kg-mix.png)
+
+The constrained designs are fractional mixtures; `buildable.py` (section 5.3) is written for the
+unconstrained run's five parts and has not been applied to them.
+
 ## 6. Dead ends and why
 
 | Tried | Why it was dropped |
@@ -498,16 +546,17 @@ So the five-part design is kept as read off the smoothed one.
   Agreement at the few-tenths-of-a-percent level is partly fortunate.
 - **Mixed cells:** they are mixed linearly in macroscopic cross sections, with no re-shielding
   for the mixture; δR substitutions are not shielded for the cell they fill either.
-- **Buildable, but unconstrained:** the five-part r-z design (section 5.3) is made of whole
-  materials in turned shapes, but nothing limits its mass or cost: it fills the whole volume,
-  with 117 kg of BeO. No tolerances, gaps, cladding or supports are modelled.
+- **Buildable or constrained, not yet both:** the five-part r-z design (section 5.3) is whole
+  materials in turned shapes but has 117 kg of BeO; the constrained designs (section 5.4) are
+  fractional mixtures. No tolerances, gaps, cladding or supports are modelled.
 - **No fission term in δR:** U-235 is not a candidate.
 
 ## 8. Open items
 
 - Rerun the adaptive loop with the fixed growth and stopping rules (section 5.1) to measure them.
   The r-z run (section 5.2) used them; a 3D rerun would isolate their effect.
-- Design constraints: limit mass, cost or a material's amount, or keep volumes clear.
+- Make the constrained designs buildable (section 5.3's stages on a section 5.4 run).
+- A cost limit (cost per kg per material) alongside the mass limit.
 - Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
 - Shield each δR substitution for the cell it fills (the cell's chord as escape term).
 - A second test problem, e.g. reducing a dose behind a shield, to show the method isn't tuned to

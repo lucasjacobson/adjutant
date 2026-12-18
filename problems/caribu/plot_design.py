@@ -64,6 +64,7 @@ SLOTS = {
     391: "#008a17",  # D2O, green
     172: "#6a4ce2",  # Fe, violet
     13: "#ec4647",  # Al, red
+    112: "#4d4d4d",  # Cu, dark grey (concrete and others stay light grey)
 }
 OTHER = "#9c9c9c"  # any candidate outside the eight slots
 RAMP = LinearSegmentedColormap.from_list(

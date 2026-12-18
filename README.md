@@ -104,6 +104,8 @@ ruff check --fix . && ruff format .       # fix everything
         mpiexec -n 12 python sn_rz.py forward       # also writes runs/sn/rz/mesh-r1.npz
         mpiexec -n 12 python sn_rz.py adjoint
         python design.py --geometry rz --name rz    # design loop on the r-z mesh
+        python design.py --geometry rz --name rz-50kg --max-mass 50   # with a mass limit
+        python design.py --geometry rz --name rz-nobe --exclude 25 27 # no Be or BeO
         python check_design.py --geometry rz --name rz --iteration 0 --iteration 20
         python buildable.py                         # whole materials, then five turned parts
         python check_design.py --geometry rz --name rz-build --iteration 1 --iteration 3
@@ -272,8 +274,14 @@ The full record of what was run on caribu, what was tried and why, is in
   117 kg of BeO, 22 kg of polyethylene, 1 kg of Be. Tuning the five parts' dimensions with δR
   found nothing: whole-material moves of one mesh plane predicted about +1% and lost about 0.3%.
   See [docs/caribu-log.md](docs/caribu-log.md), section 5.3.
-- **Next:** design constraints (mass, cost, keep-out volumes); a second test problem;
-  rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
+- **Design constraints** (`design.py --max-mass`, `--mass-of`, `--exclude`, `--keep-out`): mass
+  limits enter the proposal through a multiplier found by bisection. On r-z caribu, 50 kg in the
+  free cells (the unconstrained design has 145) keeps x26.8 in OpenMC against x29.0, by swapping
+  BeO for Be metal. Without Be or BeO the best is x21.8, at 50 kg or at 462 kg (an unlimited run
+  built a copper and iron reflector that gains nothing). See
+  [docs/caribu-log.md](docs/caribu-log.md), section 5.4.
+- **Next:** make the constrained designs buildable; a second test problem; rebuild from
+  ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
 
