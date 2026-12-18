@@ -28,7 +28,6 @@ import math
 import time
 from pathlib import Path
 
-import design
 import model as caribu
 import numpy as np
 import sn_prep
@@ -40,13 +39,14 @@ from pyopensn.solver import DiscreteOrdinatesCurvilinearProblem, SteadyStateSour
 from pyopensn.source import VolumetricSource
 from pyopensn.xs import MultiGroupXS
 
-from adjutant import sn, xslib
+from adjutant import dr, sn, xslib
 
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 OUT = RUNS / "sn" / "rz"
 LIBRARY = RUNS / "mgxs" / "njoy.h5"
 RANK = MPI.COMM_WORLD.rank
+SUB = 10_000_000  # block ids of substituted materials start here
 
 SPOT_R = 1.0  # beam radius
 SOURCE = (0.0, SPOT_R, 0.55, 1.05)  # rmin, rmax, xmin, xmax
@@ -75,25 +75,26 @@ def volume(b):
     return math.pi * (b[1] ** 2 - b[0] ** 2) * (b[3] - b[2])
 
 
-def adjoint_library(path, ids, groups):
-    """Write the materials ``ids`` with scattering transposed and groups reversed."""
-    pure, order = design.read_library(LIBRARY, groups)
-    out = {}
+def adjoint_library(source, path, ids):
+    """Write the materials ``ids`` of library ``source`` with scattering transposed and groups
+    reversed."""
+    import h5py
+
+    out, order = {}, 0
+    with h5py.File(source, "r") as f:
+        edges = f.attrs["group structure"][()]
+        absorption = {i: f[f"m{i}"]["294K"]["absorption"][()] for i in ids if i != sn.VOID}
     for i in ids:
         if i == sn.VOID:
             continue
-        x = pure[i]
-        s = x["scatter"]  # [ℓ][from][to]
+        total, scatter = dr.read_openmc_xs(source, f"m{i}")  # scatter [ℓ][to][from]
+        order = max(order, scatter.shape[0] - 1)
         out[f"m{i}"] = {
-            "total": x["total"][::-1].copy(),
-            "absorption": x["absorption"][::-1].copy(),
-            # adjoint from g' to g = forward from g to g': transpose, then reverse both
-            "scatter": s.transpose(0, 2, 1)[:, ::-1, ::-1].copy(),
+            "total": total[::-1].copy(),
+            "absorption": absorption[i][::-1].copy(),
+            # adjoint [from'][to'] = forward [to'][from']: the [to][from] matrix, groups reversed
+            "scatter": scatter[:, ::-1, ::-1].copy(),
         }
-    import h5py
-
-    with h5py.File(LIBRARY, "r") as f:
-        edges = f.attrs["group structure"][()]
     xslib.write_openmc(path, out, edges, order)
 
 
@@ -112,26 +113,29 @@ def main():
         "--substitute", nargs=6, type=float, metavar=("MAT", "RMIN", "RMAX", "XMIN", "XMAX", "D")
     )
     ap.add_argument("--tag", default="", help="suffix of the result file name")
+    ap.add_argument("--ids", type=Path, help="material map [ir, ix] (.npy) instead of the model's")
+    ap.add_argument("--library", type=Path, default=LIBRARY, help="OpenMC MGXS library")
     args = ap.parse_args()
     t0 = time.time()
 
     p = np.load(RUNS / "sn" / f"{args.prep}.npz")
     groups = len(p["source_rate"])
-    first_up = int(p["first_upscatter"])
     k = args.refine
     x = sn.mesh_nodes(sn_prep.MESH_X[0], [n * k for n in sn_prep.MESH_X[1]])
     r = sn.mesh_nodes(MESH_R[0], [n * k for n in MESH_R[1]])
     geom = caribu.geometry_rz()
     ids = sn.material_ids(geom, x, r, np.array([-1e-3, 1e-3]))[:, :, 0].T  # [ir, ix]
+    model_ids = ids.copy()
+    if args.ids:
+        ids = np.load(args.ids).reshape(ids.shape)
     cr, cx = sn.cell_centres(r), sn.cell_centres(x)
-    base_ids = ids.copy()
     sub = None
     if args.substitute:
         mat, r0, r1, x0, x1, dens = args.substitute
         mat = int(mat)
         sel = np.ix_((cr > r0) & (cr < r1), (cx > x0) & (cx < x1))
         sub = (mat, dens)
-        ids[sel] = 2000 + mat  # a block id of its own
+        ids[sel] = SUB + mat  # a block id of its own
         if RANK == 0:
             print(f"substituting m{mat} x {dens} in {ids[sel].size} cells")
     mesh = OrthogonalMeshGenerator(node_sets=[list(r), list(x)], coord_sys="cylindrical").Execute()
@@ -140,15 +144,15 @@ def main():
     )
 
     adjoint = args.mode == "adjoint"
-    library = LIBRARY
-    used = [int(i) for i in np.unique(ids) if i < 2000]
+    library = args.library
+    used = [int(i) for i in np.unique(ids) if i < SUB]
     if sub and sub[0] not in used:
         used.append(sub[0])
     if adjoint:
         OUT.mkdir(parents=True, exist_ok=True)
-        library = OUT / "njoy-adjoint.h5"
+        library = args.library.with_name(args.library.stem + "-adjoint.h5")
         if RANK == 0:
-            adjoint_library(library, used, groups)
+            adjoint_library(args.library, library, used)
         MPI.COMM_WORLD.Barrier()
     xs = {}
     for i in used:
@@ -158,7 +162,7 @@ def main():
         else:
             xs[i].LoadFromOpenMC(str(library), f"m{i}", 294.0)
     if sub:
-        b = 2000 + sub[0]
+        b = SUB + sub[0]
         xs[b] = MultiGroupXS()
         if sub[0] == sn.VOID:
             xs[b].LoadFromOpenSn(str(RUNS / "sn" / "void.xs"))
@@ -167,6 +171,8 @@ def main():
             xs[b].Scale(sub[1])
     xs = {i: x_ for i, x_ in xs.items() if i in np.unique(ids)}
 
+    up = sn.upscatter_groups(args.library, [f"m{i}" for i in used if i != sn.VOID])
+    first_up = groups if up is None else up
     source_density = p["source_rate"] / volume(SOURCE)
     response = caribu.u235_atom_density() * np.load(RUNS / "mgxs" / "njoy-response.npz")["sigma"]
     response = response / volume(TARGET)
@@ -185,7 +191,8 @@ def main():
     thermal = (first_up, groups - 1) if not adjoint else (0, groups - 1 - first_up)
     fast = range(0, first_up) if not adjoint else range(groups - first_up, groups)
     sets = [{"groups_from_to": (g, g), **common} for g in fast]
-    sets.append({"groups_from_to": thermal, **common, "apply_tgdsa": not args.no_tgdsa})
+    if first_up < groups:
+        sets.append({"groups_from_to": thermal, **common, "apply_tgdsa": not args.no_tgdsa})
     sets.sort(key=lambda s: s["groups_from_to"][0])
 
     if adjoint:
@@ -244,7 +251,7 @@ def main():
             OUT / f"mesh-r{k}.npz",
             r=r,
             x=x,
-            ids=base_ids,
+            ids=model_ids,
             source=np.array(SOURCE),
             target=np.array(TARGET),
             source_density=source_density,

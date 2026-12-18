@@ -52,7 +52,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from adjutant import dr, sn, xslib
+from adjutant import dr, dr_rz, sn, xslib
 
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
@@ -67,6 +67,23 @@ def in_box(p, box) -> np.ndarray:
         for a, lo, hi in zip("xyz", box[0::2], box[1::2], strict=True)
     ]
     return masks[0][:, None, None] & masks[1][None, :, None] & masks[2][None, None, :]
+
+
+def rz_cells(p):
+    """Frozen cells and mean chords of the r-z mesh ([ir, ix, 1]): the source and target, and
+    the beam tube with its side wall (r < tube wall radius, x < 1.05), as in 3D."""
+    import model as caribu
+
+    cr, cx = sn.cell_centres(p["r"]), sn.cell_centres(p["x"])
+
+    def ring(r1, x0, x1):
+        return (cr < r1)[:, None] & ((cx > x0) & (cx < x1))[None, :]
+
+    fixed = ring(1.0, 0.55, 1.05) | ring(caribu.R_TARGET, 7.4, 7.9)
+    fixed |= ring(caribu.R_TUBE_WALL, -20.0, 1.05)
+    d_r, d_x = np.diff(p["r"]), np.diff(p["x"])
+    chord = 2 / (1 / d_r[:, None] + 1 / d_x[None, :])
+    return fixed[..., None], chord[..., None]
 
 
 def read_library(path, groups):
@@ -111,10 +128,10 @@ def materials(frac, candidates, pure, quantum):
     return ids[inverse.ravel()].reshape(frac.shape[:3]), mixed
 
 
-def solve(mode, ids_file, library, flux_dir, ranks, log) -> float:
-    """Run sn_solve.py; return its response estimate."""
+def solve(mode, ids_file, library, flux_dir, ranks, log, script="sn_solve.py") -> float:
+    """Run sn_solve.py (or sn_rz.py); return its response estimate."""
     env = dict(os.environ, OMPI_MCA_hwloc_base_use_hwthreads_as_cpus="1")
-    cmd = ["mpiexec", "-n", str(ranks), sys.executable, "-u", "sn_solve.py", mode]
+    cmd = ["mpiexec", "-n", str(ranks), sys.executable, "-u", script, mode]
     cmd += ["--ids", str(ids_file), "--library", str(library), "--save-fluxes", str(flux_dir)]
     t0 = time.time()
     with open(log, "w") as f:
@@ -182,6 +199,12 @@ def describe(moves, total, r, t):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="adaptive")
+    ap.add_argument(
+        "--geometry",
+        choices=["xyz", "rz"],
+        default="xyz",
+        help="rz: the cylindrical caribu on sn_rz.py's mesh (runs/sn/rz/mesh-r1.npz)",
+    )
     ap.add_argument("--prep", default="prep-c2")
     ap.add_argument("--iterations", type=int, default=60)
     ap.add_argument("--step", type=float, default=0.05, help="first predicted gain per step, x R")
@@ -207,7 +230,13 @@ def main():
     ap.add_argument("--flux-dir", type=Path, default=Path.home() / "adjutant-scratch/design")
     args = ap.parse_args()
 
+    rz = args.geometry == "rz"
     p = np.load(RUNS / "sn" / f"{args.prep}.npz")
+    if rz:
+        m = np.load(RUNS / "sn" / "rz" / "mesh-r1.npz")
+        # The r-z mesh as [ir, ix, 1], so the proposal code sees three axes.
+        p = {"ids": m["ids"][..., None], "r": m["r"], "x": m["x"], "source_rate": p["source_rate"]}
+    script = "sn_rz.py" if rz else "sn_solve.py"
     out = RUNS / "design" / args.name
     out.mkdir(parents=True, exist_ok=True)
     hist_file = out / "history.json"
@@ -219,15 +248,19 @@ def main():
     groups = len(p["source_rate"])
     pure, order = read_library(LIBRARY, groups)
     candidates = sorted(pure)
-    fixed = in_box(p, p["source_box"]) | in_box(p, p["target_box"])
-    for box in FROZEN_BOXES:
-        fixed |= in_box(p, box)
-    dx, dy, dz = (np.diff(p[a]) for a in "xyz")
+    if rz:
+        fixed, chord = rz_cells(p)
+    else:
+        fixed = in_box(p, p["source_box"]) | in_box(p, p["target_box"])
+        for box in FROZEN_BOXES:
+            fixed |= in_box(p, box)
+        dx, dy, dz = (np.diff(p[a]) for a in "xyz")
+        chord = 2 / (1 / dx[:, None, None] + 1 / dy[None, :, None] + 1 / dz[None, None, :])
     ctx = {
         "candidates": candidates,
         "cand_total": np.array([pure[c]["total"] for c in candidates]),  # [candidate, G]
         "fixed": fixed,
-        "chord": 2 / (1 / dx[:, None, None] + 1 / dy[None, :, None] + 1 / dz[None, None, :]),
+        "chord": chord,
         "quantum": args.quantum,
         "max_cells": args.max_cells,
     }
@@ -266,7 +299,7 @@ def main():
         print(f"  {len(mixed)} mixtures", flush=True)
 
         log = out / f"iter-{it:02d}"
-        r = solve("forward", ids_file, lib_file, flux_dir, args.ranks, f"{log}-fwd.log")
+        r = solve("forward", ids_file, lib_file, flux_dir, args.ranks, f"{log}-fwd.log", script)
         entry = {"iteration": it, "response": r, "tau": tau, "step": step}
         if r_base is None:
             accepted = True
@@ -298,15 +331,18 @@ def main():
                 step = min(step * args.grow, args.step_max)
             base, r_base, base_it = frac, r, it
             entry["response_adjoint"] = solve(
-                "adjoint", ids_file, lib_file, flux_dir, args.ranks, f"{log}-adj.log"
+                "adjoint", ids_file, lib_file, flux_dir, args.ranks, f"{log}-adj.log", script
             )
             t0 = time.time()
-            sens = dr.sensitivities(
-                flux_dir / "forward_", flux_dir / "adjoint_", args.ranks, p["x"], p["y"], p["z"]
-            )
             xs = {i: (x["total"], x["scatter"].transpose(0, 2, 1)) for i, x in pure.items()}
             xs.update({i: (x["total"], x["scatter"].transpose(0, 2, 1)) for i, x in mixed.items()})
-            dmap = dr.substitution_map(sens, ids, xs, candidates)  # [candidate, ix, iy, iz]
+            fwd, adj = flux_dir / "forward_", flux_dir / "adjoint_"
+            if rz:
+                sens = dr_rz.sensitivities(fwd, adj, args.ranks, p["r"], p["x"])
+                dmap = dr_rz.substitution_map(sens, ids[..., 0], xs, candidates)[..., None]
+            else:
+                sens = dr.sensitivities(fwd, adj, args.ranks, p["x"], p["y"], p["z"])
+                dmap = dr.substitution_map(sens, ids, xs, candidates)  # [candidate, ix, iy, iz]
             print(f"  δR map {time.time() - t0:.0f} s", flush=True)
             # Right after a rejection the trust region has just found where first
             # order breaks down, so a small prediction is not a reason to widen it.

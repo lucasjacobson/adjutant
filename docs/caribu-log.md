@@ -15,6 +15,8 @@ NJOY), and can a δR map then drive a design that measurably improves a response
 Short answer, as of this log: yes. On caribu the open-source chain reproduces the Monte Carlo
 answer to about 0.5%, and a δR-guided loop with an adaptive trust region raised the response
 ×28.0, which OpenMC confirms (×28.2). The first, fixed-limit loop stopped at ×21 (OpenMC ×21.6).
+On a cylindrical (r-z) version of the problem the same loop reaches ×28.3 (OpenMC ×29.0) in 19
+minutes instead of almost 4 hours.
 
 ## 2. Environment
 
@@ -364,6 +366,68 @@ again. Fixed afterwards (not yet rerun):
   ×27.79, 146 minutes);
 - no widening of τ right after a rejection.
 
+### 5.2 r-z: the cylindrical caribu
+
+The beam runs along one axis and the design was already nearly symmetric about it, so the problem
+was redone in r-z. `model.py --cylindrical` turns every square section into a circle of the same
+area about the beam axis: world r < 22.57 cm, moderator 14.10, tube 3.385, tube wall 3.723, window
+opening 8.463, target 5.642 (still 50 cm³). It is a different problem from the square one, so it
+has its own reference: OpenMC, isotropic source, 10⁷ histories, 5.176e8 ± 0.20% (square model
+5.159e8).
+
+**Solver.** OpenSn's `DiscreteOrdinatesCurvilinearProblem` (marked experimental) solves r-z with a
+GLC product quadrature over η ≥ 0, but rejects adjoint mode ("only for Cartesian geometry"). The
+adjoint is instead a forward solve with each material's scattering matrix transposed, the groups
+in reverse order and the response as source; its flux is the adjoint's with directions reversed.
+`sn_rz.py`, mesh 27 r × 43 x (PADVANTG's axial planes, a radial plane on every radius), P3:
+
+| Quadrature, mesh | Forward vs OpenMC | Adjoint vs OpenMC | Forward vs adjoint | Solve, 12 ranks |
+|---|---|---|---|---|
+| 8×16, 1,161 cells | +1.75% | +1.37% | 0.37% | 4.6 s |
+| 8×16, 4,644 cells | +1.56% | +1.18% | 0.37% | 17.6 s |
+| 16×32, 1,161 cells (default) | +0.30% | +0.19% | 0.10% | 12.7 s |
+| 16×32, 4,644 cells | +0.03% | −0.07% | 0.10% | 46.3 s |
+
+The error is mostly angular, and the forward-adjoint gap shrinks with the quadrature, so it is the
+r-z angular discretisation, not the transposed adjoint. The 3D coarse mesh, for comparison: +0.54%,
+about 130 s a solve.
+
+**δR** (`adjutant/dr_rz.py`): the physical PWLD mass matrix 2π ∫ bᵢ bⱼ r dA per cell (it
+reproduces OpenSn's own target integral to machine precision); the transposed-problem flux mapped
+back by reversing groups and pairing each direction with (−Ω_r, −Ω_x, η); and the scattering term
+through the quadrature's moment-to-discrete operator, so it doesn't depend on how the r-z
+quadrature normalises its moments. Against direct re-solves (`sn_rz.py --substitute`):
+
+| Change | Cells | Predicted | Re-solve | Ratio |
+|---|---|---|---|---|
+| 10% iron in the void around the moderator | 36 | +0.230% | +0.226% | 0.98 |
+| Water at 90% density near the source | 14 | −1.34% | −1.38% | 1.03 |
+| 10% BeO in the ring around the target | 12 | +6.11% | +5.93% | 0.97 |
+| 1% polyethylene behind the target | 18 | +5.78% | +5.67% | 0.98 |
+| 10% polyethylene, same cells | 18 | +57.8% | +48.3% | 0.84 |
+| Full polyethylene, same cells | 18 | +578% | +252% | 0.44 |
+
+Sensitivities and a map of all 16 candidates take about 4 s together.
+
+**Design loop** (`design.py --geometry rz`, the r-z mesh as [ir, ix, 1] so the proposal code is
+unchanged; frozen: source, target, and the tube with its side wall, r < 3.723 cm, x < 1.05 cm):
+21 iterations, 5 rejected, 19 minutes, about 50 s an iteration. It grew the limits quickly,
+reaching ×23.9 by iteration 8 (7.6 minutes), then had three rejections in a row and crept from
+×25 to ×28.3; it stopped after two accepted steps in a row each gained under 1%.
+
+| | 3D adaptive | r-z |
+|---|---|---|
+| Iterations (rejected) | 38 (10) | 21 (5) |
+| Wall time | 224 min | 19 min |
+| Final gain, Sn | ×27.95 | ×28.34 |
+| Final gain, OpenMC | ×28.16 | ×29.03 |
+| Sn vs OpenMC, final design | −0.65% | −2.24% |
+
+OpenMC check (`check_design.py --geometry rz`, the design as nested rings, 10⁷ histories): start
+5.185e8 ± 0.27% (Sn +0.12%), iteration 20 1.505e10 ± 0.09% (Sn −2.24%). The two geometries
+differ, so ×29.0 and ×28.2 are not directly comparable, but both land near ×28–29, and the r-z
+designs are axisymmetric by construction, which a lathe can make.
+
 ## 6. Dead ends and why
 
 | Tried | Why it was dropped |
@@ -390,6 +454,8 @@ again. Fixed afterwards (not yet rerun):
 ## 8. Open items
 
 - Rerun the adaptive loop with the fixed growth and stopping rules (section 5.1) to measure them.
+  The r-z run (section 5.2) used them; a 3D rerun would isolate their effect.
+- Plots of r-z designs (`plot_design.py` handles 3D only).
 - Round the converged mixtures to whole materials and buildable shapes, and re-check with OpenMC.
 - Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
 - Shield each δR substitution for the cell it fills (the cell's chord as escape term).

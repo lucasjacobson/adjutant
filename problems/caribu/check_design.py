@@ -9,6 +9,7 @@ the larger component's table is kept. The response is the U-235 fission
 rate density over the target voxels, as in sn_solve.py.
 
 ``--real`` runs the continuous-geometry model (model.py) instead, to measure the voxelization.
+``--geometry rz`` checks a design.py --geometry rz run on rings about the beam axis instead.
 
 Writes runs/design/<name>/openmc-<label>/. Usage:
 
@@ -68,6 +69,68 @@ def mixture(components: list[tuple[openmc.Material, float]], name: str) -> openm
     for table in tables:
         out.add_s_alpha_beta(table)
     return out
+
+
+def mixtures(frac, candidates):
+    """One OpenMC material (None for void) per distinct mixture, and each cell's index."""
+    pure = {c: mats.material(c) for c in candidates if c != sn.VOID}
+    steps = np.rint(frac / QUANTUM).astype(np.int64)
+    keys, inverse = np.unique(steps.reshape(-1, len(candidates)), axis=0, return_inverse=True)
+    made = []
+    for i, key in enumerate(keys):
+        comps = [
+            (pure[candidates[j]], key[j] * QUANTUM)
+            for j in np.flatnonzero(key)
+            if candidates[j] != sn.VOID
+        ]
+        made.append(mixture(comps, f"mix {i}"))
+    return made, inverse.reshape(frac.shape[:-1])
+
+
+def settings_and_tally(model, made, target_cells, particles, batches):
+    model.materials = openmc.Materials([m for m in made if m is not None])
+    s = openmc.Settings()
+    s.run_mode = "fixed source"
+    s.particles, s.batches = particles, batches
+    s.source = source()
+    for src in s.source:
+        src.angle = openmc.stats.Isotropic()
+    s.output = {"tallies": False}
+    model.settings = s
+    t = openmc.Tally(name="target")
+    t.filters = [openmc.CellFilter(target_cells), u235_fission_filter()]
+    t.scores = ["flux"]
+    model.tallies = openmc.Tallies([t])
+
+
+def ring_model(m, frac, candidates, particles, batches) -> openmc.Model:
+    """Ring model of an r-z design (sn_rz.py's mesh ``m``, frac [ir, ix, 1, candidate]) about
+    the x axis: each ring an annulus between two x planes, nested by radius."""
+    import model as caribu
+
+    made, inverse = mixtures(frac[:, :, 0], candidates)
+    r, x = np.asarray(m["r"], float), np.asarray(m["x"], float)
+    cyl = [None] + [openmc.XCylinder(r=v) for v in r[1:]]
+    cyl[-1].boundary_type = "vacuum"
+    xp = [openmc.XPlane(v) for v in x]
+    xp[0].boundary_type = xp[-1].boundary_type = "vacuum"
+    cr, cx = sn.cell_centres(r), sn.cell_centres(x)
+    target = (cr < caribu.R_TARGET)[:, None] & ((cx > 7.4) & (cx < 7.9))[None, :]
+    target_cells, rings = [], []
+    for ir in range(len(r) - 1):
+        slabs = []
+        for ix in range(len(x) - 1):
+            c = openmc.Cell(fill=made[inverse[ir, ix]], region=+xp[ix] & -xp[ix + 1])
+            slabs.append(c)
+            if target[ir, ix]:
+                target_cells.append(c)
+        region = -cyl[ir + 1] & +xp[0] & -xp[-1]
+        if cyl[ir] is not None:
+            region &= +cyl[ir]
+        rings.append(openmc.Cell(fill=openmc.Universe(cells=slabs), region=region))
+    model = openmc.Model(geometry=openmc.Geometry(openmc.Universe(cells=rings)))
+    settings_and_tally(model, made, target_cells, particles, batches)
+    return model
 
 
 def voxel_model(p, frac, candidates, particles, batches) -> tuple[openmc.Model, list[int]]:
@@ -156,6 +219,7 @@ def main():
     ap.add_argument("--particles", type=int, default=1_000_000)
     ap.add_argument("--batches", type=int, default=10)
     ap.add_argument("--threads", type=int, default=os.cpu_count())
+    ap.add_argument("--geometry", choices=["xyz", "rz"], default="xyz", help="as design.py")
     args = ap.parse_args()
 
     p = np.load(RUNS / "sn" / f"{args.prep}.npz")
@@ -178,8 +242,13 @@ def main():
             from design import LIBRARY, read_library
 
             candidates = sorted(read_library(LIBRARY, len(p["source_rate"]))[0])
-            model, _ = voxel_model(p, frac, candidates, args.particles, args.batches)
-            volume = target_volume
+            if args.geometry == "rz":
+                mesh = np.load(RUNS / "sn" / "rz" / "mesh-r1.npz")
+                model = ring_model(mesh, frac, candidates, args.particles, args.batches)
+                volume = 50.0  # pi R_target^2 x 0.5 cm
+            else:
+                model, _ = voxel_model(p, frac, candidates, args.particles, args.batches)
+                volume = target_volume
         print(f"=== {label}: {len(model.materials)} materials, target {volume:.4g} cm3", flush=True)
         sp = model.run(cwd=work, threads=args.threads)
         r, s = response(sp, volume)

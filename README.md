@@ -98,6 +98,14 @@ ruff check --fix . && ruff format .       # fix everything
         python design.py       # δR-guided design loop, adaptive trust region (resumable)
         python check_design.py --name adaptive --iteration 0 --iteration 37   # OpenMC check
 
+    The cylindrical variant (r-z, about 10x faster per solve):
+
+        python model.py --cylindrical --isotropic   # OpenMC reference in runs/openmc-rz-iso
+        mpiexec -n 12 python sn_rz.py forward       # also writes runs/sn/rz/mesh-r1.npz
+        mpiexec -n 12 python sn_rz.py adjoint
+        python design.py --geometry rz --name rz    # design loop on the r-z mesh
+        python check_design.py --geometry rz --name rz --iteration 0 --iteration 20
+
     The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
     OpenSn, and `generic_mgxs.py` (Monte Carlo generic; `dr_map.py --library generic`).
@@ -245,6 +253,15 @@ The full record of what was run on caribu, what was tried and why, is in
   run: iteration 25, x27.8, 146 min) and no longer widens tau right after a rejection. The design
   is net +44,100 cm3 BeO, +12,500 polyethylene, +1,700 iron, +800 Be, +350 D2O, replacing 44,900
   void and 14,600 water (17,167 cells changed). See [docs/caribu-log.md](docs/caribu-log.md).
+- **r-z** (`model.py --cylindrical`, `sn_rz.py`, `adjutant/dr_rz.py`): every square section
+  becomes an equal-area circle about the beam axis (OpenMC 5.176e8 +/- 0.20%, square model
+  5.159e8). OpenSn's r-z solver has no adjoint mode, so the adjoint is a forward solve with
+  scattering transposed and groups reversed. At 16x32 quadrature, P3, 1,161 cells: forward
+  +0.30% and adjoint +0.19% against OpenMC, about 13 s a solve on 12 ranks (8x16 is 1.75%
+  high). δR in r-z uses physical 2πr mass matrices and the quadrature's moment operator, and
+  agrees with re-solves to 2-3% for small changes. The design loop on it (`design.py --geometry
+  rz`) converged in 21 iterations and 19 minutes (3D: 224) at x28.34 in Sn, x29.03 in OpenMC
+  (1.505e10 +/- 0.09%, Sn -2.24%). See [docs/caribu-log.md](docs/caribu-log.md), section 5.2.
 - **Next:** round mixtures to whole materials and buildable shapes;
   rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
