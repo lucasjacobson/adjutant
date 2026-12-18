@@ -95,9 +95,8 @@ ruff check --fix . && ruff format .       # fix everything
         mpiexec -n 12 python sn_solve.py forward --save-fluxes DIR
         mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
         python dr_map.py DIR --ranks 12
-        python design.py --step 0.2 --max-cells 20000   # δR-guided design loop (resumable;
-                                        # stops when a step predicts < 0.5% gain)
-        python check_design.py --iteration 0 --iteration 36   # OpenMC check of those designs
+        python design.py       # δR-guided design loop, adaptive trust region (resumable)
+        python check_design.py --name adaptive --iteration 0 --iteration 37   # OpenMC check
 
     The older libraries remain: `mgxs.py` (problem-weighted, from an OpenMC run; `sn_prep.py
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
@@ -235,6 +234,17 @@ The full record of what was run on caribu, what was tried and why, is in
   x21.6 against Sn's x21.0. Where a voxel mixes components that bind the same nuclide (Be metal
   and BeO, two H tables), the larger component's thermal scattering table is kept. About 2
   minutes a run at 1e7 histories.
+- **Adaptive trust region** (`design.py`, now the default): the step budget and tau double when
+  a step gains at least 0.6 of its prediction and halve on a rejected step (under 0.25 of it, or
+  a loss); a rejection costs only its forward solve, the next proposal coming from the δR map in
+  hand. The fixed-limit run's x21 turned out to be an artifact of tau stuck at 0.5. Rerun from
+  the start (with growth at 0.75): x23.5 by iteration 17 (90 min, against 36 iterations and about
+  3.5 h), converged at iteration 37, x27.95 in Sn and x28.16 in OpenMC (1.4592e10 +/- 0.08%; Sn
+  -0.65%). 10 steps were rejected, 9 of them in iterations 23-37, which gained only 1.7% in 100
+  minutes; the loop now also stops after two accepted steps in a row under 1% (replayed on that
+  run: iteration 25, x27.8, 146 min) and no longer widens tau right after a rejection. The design
+  is net +44,100 cm3 BeO, +12,500 polyethylene, +1,700 iron, +800 Be, +350 D2O, replacing 44,900
+  void and 14,600 water (17,167 cells changed). See [docs/caribu-log.md](docs/caribu-log.md).
 - **Next:** round mixtures to whole materials and buildable shapes;
   rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 

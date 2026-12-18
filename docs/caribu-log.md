@@ -13,7 +13,8 @@ The question for adjutant: can the same thing be done on open-source tools (Open
 NJOY), and can a δR map then drive a design that measurably improves a response?
 
 Short answer, as of this log: yes. On caribu the open-source chain reproduces the Monte Carlo
-answer to about 0.5%, and a δR-guided loop raised the response ×21, which OpenMC confirms (×21.6).
+answer to about 0.5%, and a δR-guided loop with an adaptive trust region raised the response
+×28.0, which OpenMC confirms (×28.2). The first, fixed-limit loop stopped at ×21 (OpenMC ×21.6).
 
 ## 2. Environment
 
@@ -307,8 +308,52 @@ Proposed, not yet implemented or measured:
    - looser tolerances early on;
    - a faster δR map.
 
-The plan was to add 1 and 2, then rerun from iteration 0 and compare iterations and wall time
-against this run.
+1 and 2 were then added and the loop rerun from iteration 0: section 5.1.
+
+### 5.1 The adaptive rerun
+
+`design.py` now keeps an accepted design and a proposal. After each forward solve, actual over
+predicted gain decides:
+- **under 0.25, or a loss:** rejected; step and τ halve, and a new proposal comes from the δR map
+  already in hand (no adjoint, no map), so a rejection costs one forward solve, about 2 minutes;
+- **0.25 or more:** accepted; at 0.75 or more, step and τ double (to 200% and 8). Then adjoint,
+  δR map, next proposal;
+- **converged** when a proposal predicts under 0.5% even with τ widened to 8 (widening needs no
+  solve).
+
+Checked first offline on the fixed-limit run's final design: at τ 0.5 the new proposal step gave
+exactly that run's last proposal (236 moves, +0.50%), while τ 1, 2 and 4 predicted +3.4%, +7.9%
+and +15.5%. So ×21 had been an artifact of τ stuck at 0.5.
+
+Run `runs/design/adaptive`, from the start:
+
+| Iterations | × start | What happened |
+|---|---|---|
+| 1–9 | 1.05 → 1.94 | Ratios 0.65–0.70, just under 0.75: limits grew only twice |
+| 10–17 | 2.2 → 23.5 | Grew at 12, 15, 16; iteration 16 changed 13,934 cells, 17 gave ratio 1.11 |
+| 18–22 | 23.5 → 27.5 | Two rejections (18, 20), τ back to 2, then +4% a step |
+| 23–37 | 27.5 → 27.95 | 9 rejections; +1.7% in 100 minutes |
+
+Converged at iteration 37: R = 1.4498e10, ×27.95, 38 iterations (10 rejected), 224 minutes.
+OpenMC (voxel model, 10⁷ histories):
+
+| Design | OpenMC | Sn | Sn vs OpenMC |
+|---|---|---|---|
+| Iteration 17 | 1.2413e10 ± 0.09% (×23.95) | 1.2195e10 (×23.51) | −1.76% |
+| Iteration 37 | 1.4592e10 ± 0.08% (×28.16) | 1.4498e10 (×27.95) | −0.65% |
+
+The design is net +44,100 cm³ BeO, +12,500 polyethylene, +1,700 iron, +800 Be, +350 D2O and
++80 graphite, replacing 44,900 cm³ void and 14,600 water; 17,167 cells changed. Against the
+fixed-limit design: far more BeO and polyethylene, almost no graphite, and some iron added back.
+
+Wall time was no better than the fixed-limit run's (224 minutes against about 3.5 hours), for a
+better answer. Two flaws in the stopping rule caused the long tail: a proposal under 0.5% widened
+τ, often right after a rejection, and the wider step was rejected in turn, halving step and τ
+again. Fixed afterwards (not yet rerun):
+- grow at a ratio of 0.6, not 0.75 (most early steps got 0.65–0.70);
+- also stop after two accepted steps in a row each gaining under 1% (on this run: iteration 25,
+  ×27.79, 146 minutes);
+- no widening of τ right after a rejection.
 
 ## 6. Dead ends and why
 
@@ -321,7 +366,7 @@ against this run.
 | Problem-weighted libraries | Need an OpenMC run per problem |
 | Monte Carlo generic libraries | Noise, and self-shielded resonance peaks |
 | Whole-cell swaps in the design loop | First order fails: Gd predicted +32%, gave +0.23% |
-| Fixed step budget and τ | Correct, but left the loop about 2–3× slower than it needed to be (section 5) |
+| Fixed step budget and τ | Stopped at ×21 where the adaptive loop reached ×28 (section 5) |
 
 ## 7. Caveats
 
@@ -335,7 +380,7 @@ against this run.
 
 ## 8. Open items
 
-- Adaptive trust region and forward-first rejection in `design.py`; rerun and compare (section 5).
+- Rerun the adaptive loop with the fixed growth and stopping rules (section 5.1) to measure them.
 - Round the converged mixtures to whole materials and buildable shapes, and re-check with OpenMC.
 - Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
 - Shield each δR substitution for the cell it fills (the cell's chord as escape term).
