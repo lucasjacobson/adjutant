@@ -129,7 +129,7 @@ def main():
     five = parametric.build(dims, mid["r"], mid["x"], fixed, m["ids"])
     describe(five, fixed, "five parts")
     stages = [
-        ("final", None),
+        ("fractional", None),
         ("rounded", rounded),
         ("smoothed", smoothed),
         ("five parts", five),

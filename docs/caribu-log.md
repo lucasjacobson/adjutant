@@ -1,9 +1,13 @@
 # Caribu: project log
 
 A record of what was run on the caribu test problem, what was tried, what worked, what didn't,
-and why the code looks the way it does. Written 2026-12-17, covering the work from 2026-12-15 to
-2026-12-18. The README holds the current status and how to run things; this file keeps the
-reasoning and the cases behind it.
+and why the code looks the way it does. Written 2026-12-17 and kept up to date since, covering
+the work from 2026-12-15 to 2026-12-18. The README holds the current status and how to run
+things; this file keeps the reasoning and the cases behind it.
+
+Figures are numbered in order. Each image also names its run in its title; runs are the folders
+under `problems/caribu/runs/design/` (not in the repository), and the images come from
+`problems/caribu/plot_design.py`.
 
 ## 1. Goal
 
@@ -16,9 +20,9 @@ Short answer, as of this log: yes. On caribu the open-source chain reproduces th
 answer to about 0.5%, and a δR-guided loop with an adaptive trust region raised the response
 ×28.0, which OpenMC confirms (×28.2). The first, fixed-limit loop stopped at ×21 (OpenMC ×21.6).
 On a cylindrical (r-z) version of the problem the same loop reaches ×28.3 (OpenMC ×29.0) in 19
-minutes instead of almost 4 hours. Rounded to whole materials and read as five turned parts, that design
-keeps ×28.1 in OpenMC. Limited to 50 kg (from 145) it keeps ×26.8; without beryllium the best is
-about ×21.8.
+minutes instead of almost 4 hours. Rounded to whole materials and read as five turned parts, that
+design keeps ×28.1 in OpenMC. With the mass in the design volume limited to 50 kg (the
+unconstrained design has 145) it reaches ×26.8; without beryllium the best is about ×21.8.
 
 ## 2. Environment
 
@@ -255,12 +259,20 @@ polyethylene between source and target, D₂O just in front of the target, and t
 removed. Each iteration costs about 6 minutes (forward 126 s, adjoint 138 s, δR map about 110 s),
 so the run took about 3.5 hours.
 
-![Material mix at selected iterations](img/mix-xy.png)
+![Figure 1](img/mix-xy.png)
 
-![Volume moved and response against iteration](img/volumes.png)
+**Figure 1.** Fixed-limit 3D run (`loop`): material mix on the z = 0 mid-plane at iterations 0, 3,
+9, 18, 27 and 36. Colours blend by volume fraction; white is void; outlines are the source (left)
+and the target (right).
 
-`img/fractions-xy.png` shows each material's fraction separately. The images come from
-`problems/caribu/plot_design.py`, which also makes an animation.
+![Figure 2](img/volumes.png)
+
+**Figure 2.** Fixed-limit 3D run (`loop`): net volume change of each material against iteration
+(top), and the response as a multiple of the start (bottom).
+
+Each material's fraction on its own, at the same iterations:
+[img/fractions-xy.png](img/fractions-xy.png). `plot_design.py` also makes an animation (not in
+the repository).
 
 ### 4.8 OpenMC check of the designs
 
@@ -350,11 +362,18 @@ The design is net +44,100 cm³ BeO, +12,500 polyethylene, +1,700 iron, +800 Be, 
 +80 graphite, replacing 44,900 cm³ void and 14,600 water; 17,167 cells changed. Against the
 fixed-limit design: far more BeO and polyethylene, almost no graphite, and some iron added back.
 
-![Adaptive run: material mix on the z = 0 mid-plane at iterations 0, 12, 15, 16, 17 and 37](img/adaptive-mix-xy.png)
+![Figure 3](img/adaptive-mix-xy.png)
 
-![Adaptive run: net volume change of each material, and the response; crosses mark rejected steps](img/adaptive-volumes.png)
+**Figure 3.** Adaptive 3D run (`adaptive`): material mix on the z = 0 mid-plane at iterations 0,
+12, 15, 16, 17 and 37.
 
-Each material's fraction, per iteration: [img/adaptive-fractions-xy.png](img/adaptive-fractions-xy.png).
+![Figure 4](img/adaptive-volumes.png)
+
+**Figure 4.** Adaptive 3D run (`adaptive`): net volume change of each material, and the
+response; crosses mark rejected steps.
+
+Each material's fraction, per iteration:
+[img/adaptive-fractions-xy.png](img/adaptive-fractions-xy.png).
 Iterations 16 and 17 did nearly all of it: a BeO shell filling most of the free volume, water
 removed from around the beam tube, polyethylene and D2O packed between source and target. Later
 steps traded some of that BeO for polyethylene and iron at the edges and put Be around the tube.
@@ -362,7 +381,8 @@ steps traded some of that BeO for polyethylene and iron at the edges and put Be 
 Wall time was no better than the fixed-limit run's (224 minutes against about 3.5 hours), for a
 better answer. Two flaws in the stopping rule caused the long tail: a proposal under 0.5% widened
 τ, often right after a rejection, and the wider step was rejected in turn, halving step and τ
-again. Fixed afterwards (not yet rerun):
+again. Fixed afterwards; the r-z runs (sections 5.2–5.4) use these rules, but the 3D run has not
+been repeated with them:
 - grow at a ratio of 0.6, not 0.75 (most early steps got 0.65–0.70);
 - also stop after two accepted steps in a row each gaining under 1% (on this run: iteration 25,
   ×27.79, 146 minutes);
@@ -425,14 +445,20 @@ reaching ×23.9 by iteration 8 (7.6 minutes), then had three rejections in a row
 | Final gain, OpenMC | ×28.16 | ×29.03 |
 | Sn vs OpenMC, final design | −0.65% | −2.24% |
 
-![r-z run: material mix on a section through the beam axis at iterations 0, 4, 6, 7, 8 and 20](img/rz-mix.png)
+![Figure 5](img/rz-mix.png)
 
-![r-z run: net volume change of each material, and the response; crosses mark rejected steps](img/rz-volumes.png)
+**Figure 5.** r-z run without limits (`rz`): material mix on a section through the beam axis (r
+mirrored about the axis) at iterations 0, 4, 6, 7, 8 and 20.
+
+![Figure 6](img/rz-volumes.png)
+
+**Figure 6.** r-z run without limits (`rz`): net volume change of each material, and the
+response; crosses mark rejected steps.
 
 Each material's fraction, per iteration: [img/rz-fractions.png](img/rz-fractions.png). The design
 grew from the target outward: polyethylene behind and around the target by iteration 7, then in
-one step (8) BeO filled nearly all the free volume, nearly all the water went, Be lined the beam tube and
-D2O sat in front of the target. Later steps traded BeO at the outer edge for polyethylene, leaving
+one step (8) BeO filled nearly all the free volume, nearly all the water went, Be lined the beam
+tube and D2O sat in front of the target. Later steps traded BeO at the outer edge for polyethylene, leaving
 a BeO body inside a polyethylene skin, and removed the iron frame. The same idea as the 3D design
 (section 5.1): a BeO reflector with polyethylene and D2O moderating close to the target.
 
@@ -458,7 +484,10 @@ materials in stages and re-solves each; `check_design.py --geometry rz` checks t
 A part is a connected region of one material; in r-z it is a solid of revolution with a stepped
 profile, and the profile steps count how many changes of radius a lathe would cut.
 
-![Fractional, rounded, smoothed and five-part designs on a section through the beam axis](img/rz-build-mix.png)
+![Figure 7](img/rz-build-mix.png)
+
+**Figure 7.** The r-z design made buildable (`rz-build`): the fractional design (iteration 20 of
+`rz`), rounded, smoothed, and as five turned parts. Gains in the panel titles are Sn.
 
 The five parts (`parametric.py`, dimensions on mesh planes, in cm; the frozen source, beam tube
 and target are unchanged):
@@ -509,19 +538,30 @@ What they show:
 
 - **Mass is cheap to cut.** A third of the mass keeps 92% of the gain (×26.8 against ×29.0). With
   mass limited, the loop swaps most of the BeO for beryllium metal, which is 40% lighter for a
-  similar reflector, and leaves the outer volume empty.
+  similar reflector, and leaves the outer volume empty (Figure 8 against Figure 5).
 - **Beryllium is worth about ×7.** Without Be or BeO the best is about ×21.8.
 - **Without a limit, the loop wastes mass.** The Be-free run without a mass limit built a 450 kg
-  copper and iron reflector, and it gains nothing over the 50 kg Be-free design (×21.85 against
-  ×21.81). Unconstrained designs are worth a mass limit even when mass is not the concern.
+  copper and iron reflector (Figure 9), and it gains nothing over the 50 kg Be-free design
+  (Figure 10; ×21.85 against ×21.81). Unconstrained designs are worth a mass limit even when mass is not the concern.
 - **Sn error:** the Be-free 50 kg design, with much D2O and graphite and partly filled cells, has
   the largest Sn error so far, −4.1%.
 
-![50 kg limit](img/rz-50kg-mix.png)
+![Figure 8](img/rz-50kg-mix.png)
 
-![No Be or BeO, no mass limit](img/rz-nobe-mix.png)
+**Figure 8.** r-z run with the mass limited to 50 kg (`rz-50kg`), iterations 0, 7, 8, 9, 13 and
+19. Be (yellow) replaces most of the BeO (orange) of Figure 5, and the outer volume stays empty.
 
-![No Be or BeO, 50 kg limit](img/rz-nobe-50kg-mix.png)
+![Figure 9](img/rz-nobe-mix.png)
+
+**Figure 9.** r-z run without Be or BeO and without a mass limit (`rz-nobe`), iterations 0, 7, 8,
+12, 16 and 21. Iron (violet) and copper (dark grey) fill the outer volume, around graphite, D2O
+and polyethylene near the target.
+
+![Figure 10](img/rz-nobe-50kg-mix.png)
+
+**Figure 10.** r-z run without Be or BeO and with the mass limited to 50 kg (`rz-nobe-50kg`),
+iterations 0, 7, 8, 11, 14 and 20. Polyethylene, D2O and graphite, much of it in partly filled
+cells (pale colours) or mixed with air, and no metal reflector.
 
 The constrained designs are fractional mixtures; `buildable.py` (section 5.3) is written for the
 unconstrained run's five parts and has not been applied to them.

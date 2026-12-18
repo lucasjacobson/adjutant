@@ -16,7 +16,7 @@ With --geometry rz (a design.py --geometry rz run) the slices are one section th
 axis, r mirrored about it: fractions-rz.png, mix-rz.png, mix-rz.gif and volumes.png.
 
 Usage: python plot_design.py [--name loop] [--prep prep-c2] [--iterations 0 3 9 18 27 36]
-       [--geometry xyz|rz]
+       [--geometry xyz|rz] [--title TEXT]
 """
 
 import argparse
@@ -176,8 +176,10 @@ def main():
     ap.add_argument("--prep", default="prep-c2")
     ap.add_argument("--iterations", type=int, nargs="+", default=[0, 3, 9, 18, 27, 36])
     ap.add_argument("--geometry", choices=["xyz", "rz"], default="xyz", help="as design.py")
+    ap.add_argument("--title", help="names the run in every image (default: the run's name)")
     args = ap.parse_args()
     rz = args.geometry == "rz"
+    head = args.title or f"Run {args.name}"
     main_plane = "rz" if rz else "xy"
     planes = ("rz",) if rz else ("xy", "xz")
     across = {"xy": "y", "xz": "z", "rz": "r"}
@@ -206,7 +208,7 @@ def main():
     r0 = history[0]["response"]
     # A run may give each design its gain on some other start, and a label (buildable.py).
     gain = {h["iteration"]: h.get("gain", h["response"] / r0) for h in history}
-    label = {h["iteration"]: h.get("label", f"iteration {h['iteration']}") for h in history}
+    labels = {h["iteration"]: h.get("label", f"iteration {h['iteration']}") for h in history}
     # A rejected iteration's file holds the proposal that was turned down: plot accepted ones.
     acc = [h["iteration"] for h in history if not h.get("rejected")]
     rejected = [h["iteration"] for h in history if h.get("rejected")]
@@ -251,7 +253,7 @@ def main():
                 ax.set_title(NAMES[candidates[c]], fontsize=9)
             if c_i == 0:
                 ax.set_ylabel(
-                    f"{label[it]}\nR x{gain[it]:.1f}\n{across[main_plane]} [cm]", fontsize=8
+                    f"{labels[it]}\nR x{gain[it]:.1f}\n{across[main_plane]} [cm]", fontsize=8
                 )
             if r == len(its) - 1:
                 ax.set_xlabel("x [cm]")
@@ -259,8 +261,8 @@ def main():
     cb.set_label("volume fraction")
     cb.outline.set_visible(False)
     fig.suptitle(
-        f"Volume fraction of each material on {section[main_plane]} (beam along +x; outlines:"
-        " source left, target right)",
+        f"{head}\nVolume fraction of each material on {section[main_plane]} (beam along +x;"
+        " outlines: source left, target right)",
         x=0.01,
         ha="left",
         fontsize=11,
@@ -286,7 +288,7 @@ def main():
             ax.pcolormesh(e1, e2, blend(f2d, candidates).transpose(1, 0, 2), rasterized=True)
             boxes(ax, p, plane)
             setup(ax, e1, e2, plane)
-            ax.set_title(f"{label[it]}: R x{gain[it]:.1f}", fontsize=9, loc="left")
+            ax.set_title(f"{labels[it]}: R x{gain[it]:.1f}", fontsize=9, loc="left")
         for ax in axs[n:]:
             ax.set_visible(False)
         for ax in axs[:n:cols]:
@@ -301,7 +303,7 @@ def main():
             bbox_to_anchor=(0.5, -0.02),
         )
         fig.suptitle(
-            f"Material mix on {section[plane]}; colours blend by volume fraction",
+            f"{head}\nMaterial mix on {section[plane]}; colours blend by volume fraction",
             x=0.01,
             ha="left",
             fontsize=11,
@@ -363,7 +365,7 @@ def main():
         fontsize=8,
     )
     fig.suptitle(
-        "Material volume moved by the design loop, and the response it bought",
+        f"{head}\nMaterial volume moved by the design loop, and the response it bought",
         x=0.01,
         ha="left",
         fontsize=11,
@@ -387,7 +389,7 @@ def main():
     def frame(i):
         f, _, _ = slice_of(fracs[i], p, main_plane)
         mesh.set_array(blend(f, candidates).transpose(1, 0, 2))
-        title.set_text(f"iteration {i}: R x{gain[i]:.1f}")
+        title.set_text(f"{head}, {labels[i]}: R x{gain[i]:.1f}")
         return mesh, title
 
     frames = acc + [last] * 8
