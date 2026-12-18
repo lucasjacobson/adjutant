@@ -7,7 +7,10 @@ Writes runs/design/<name>/plots/:
                      (void white), one panel per iteration
   mix-xz.png         as mix-xy.png, on the y = 0 mid-plane
   volumes.png        net volume of each material against iteration, with the response
-  mix-xy.gif         mix-xy for every iteration, as an animation
+  mix-xy.gif         mix-xy for every accepted iteration, as an animation
+
+Rejected iterations (their files hold the proposal that was turned down) are left out; the
+response panel marks them.
 
 Usage: python plot_design.py [--name loop] [--prep prep-c2] [--iterations 0 3 9 18 27 36]
 """
@@ -171,19 +174,24 @@ def main():
     history = json.loads((run / "history.json").read_text())
     r0 = history[0]["response"]
     gain = {h["iteration"]: h["response"] / r0 for h in history}
-    last = max(gain)
-    fracs = {i: np.load(run / f"iter-{i:02d}-frac.npy") for i in range(last + 1)}
+    # A rejected iteration's file holds the proposal that was turned down: plot accepted ones.
+    acc = [h["iteration"] for h in history if not h.get("rejected")]
+    rejected = [h["iteration"] for h in history if h.get("rejected")]
+    last = acc[-1]
+    fracs = {i: np.load(run / f"iter-{i:02d}-frac.npy") for i in acc}
     candidates = sorted(NAMES)
     assert fracs[0].shape[-1] == len(candidates)
     vol = np.einsum("i,j,k->ijk", *(np.diff(p[a]) for a in "xyz"))
-    volumes = np.array([np.einsum("ijk,ijkc->c", vol, fracs[i]) for i in range(last + 1)])
+    volumes = np.array([np.einsum("ijk,ijkc->c", vol, fracs[i]) for i in acc])
     used = [
         c
         for c, cid in enumerate(candidates)
         if cid != 0 and (volumes[:, c] > 1.0).any() and cid != 501
     ]
     used.sort(key=lambda c: -volumes[-1, c])
-    its = [i for i in args.iterations if i <= last]
+    its = [i for i in args.iterations if i in fracs]
+    if skipped := sorted(set(args.iterations) - set(its)):
+        print(f"skipped (rejected or not run): {skipped}")
 
     # 1. Fraction of each material, rows = iterations, columns = materials.
     fig, axs = plt.subplots(
@@ -268,7 +276,7 @@ def main():
     fig, (a1, a2) = plt.subplots(
         2, 1, figsize=(7.5, 6), sharex=True, gridspec_kw={"height_ratios": [2.2, 1]}
     )
-    itx = np.arange(last + 1)
+    itx = np.array(acc)
     change = volumes - volumes[0]
     void_c = candidates.index(0)
     lines = [(void_c, "void", "#666666")] + [
@@ -294,6 +302,16 @@ def main():
     a1.grid(axis="y", color="#eeeeee", lw=0.6)
     a1.spines[["top", "right"]].set_visible(False)
     a2.plot(itx, [gain[i] for i in itx], color="#257de0", lw=2)
+    if rejected:
+        a2.plot(
+            rejected,
+            [gain[i] for i in rejected],
+            "x",
+            color="#666666",
+            ms=5,
+            label="rejected step (forward solve only)",
+        )
+        a2.legend(loc="upper left", frameon=False, fontsize=8)
     a2.set_ylabel("response, x start")
     a2.set_xlabel("iteration")
     a2.grid(axis="y", color="#eeeeee", lw=0.6)
@@ -334,7 +352,7 @@ def main():
         title.set_text(f"z = 0 mid-plane, iteration {i}: R x{gain[i]:.1f}")
         return mesh, title
 
-    frames = list(range(last + 1)) + [last] * 8
+    frames = acc + [last] * 8
     FuncAnimation(fig, frame, frames=frames, blit=False).save(
         out / "mix-xy.gif", writer=PillowWriter(fps=4), dpi=110
     )

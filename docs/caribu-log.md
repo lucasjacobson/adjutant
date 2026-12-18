@@ -346,6 +346,15 @@ The design is net +44,100 cm³ BeO, +12,500 polyethylene, +1,700 iron, +800 Be, 
 +80 graphite, replacing 44,900 cm³ void and 14,600 water; 17,167 cells changed. Against the
 fixed-limit design: far more BeO and polyethylene, almost no graphite, and some iron added back.
 
+![Adaptive run: material mix on the z = 0 mid-plane at iterations 0, 12, 15, 16, 17 and 37](img/adaptive-mix-xy.png)
+
+![Adaptive run: net volume change of each material, and the response; crosses mark rejected steps](img/adaptive-volumes.png)
+
+Each material's fraction, per iteration: [img/adaptive-fractions-xy.png](img/adaptive-fractions-xy.png).
+Iterations 16 and 17 did nearly all of it: a BeO shell filling most of the free volume, water
+removed from around the beam tube, polyethylene and D2O packed between source and target. Later
+steps traded some of that BeO for polyethylene and iron at the edges and put Be around the tube.
+
 Wall time was no better than the fixed-limit run's (224 minutes against about 3.5 hours), for a
 better answer. Two flaws in the stopping rule caused the long tail: a proposal under 0.5% widened
 τ, often right after a rejection, and the wider step was rejected in turn, halving step and τ
