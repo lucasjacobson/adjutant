@@ -1,7 +1,7 @@
 """The shield problem's multigroup library and response, from the generic NJOY library.
 
 Mixes the problem's candidates (CANDIDATES, from adjutant.materials) from the per-nuclide NJOY
-library (adjutant.njoylib, default ~/adjutant-data/njoy80/xslib.h5, or $ADJUTANT_XSLIB), self-
+library (adjutant.njoylib, default ~/adjutant-data/njoy81/xslib.h5, or $ADJUTANT_XSLIB), self-
 shields each as an infinite medium of itself (Bondarenko) and collapses it to 'fast-fine' groups:
 SCALE-44 below 0.1 MeV and every group of the generic library above (78 groups to 20 MeV), P3. Deep
 penetration needs the fast groups: against OpenMC, SCALE-44 is 5.8% low and fast-fine 2.4% (the

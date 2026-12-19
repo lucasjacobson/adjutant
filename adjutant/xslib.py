@@ -295,7 +295,30 @@ def load(path: str | Path, names: Iterable[str] | None = None) -> dict:
         lib["entries"] = {
             n: {k: f[n][k][()] for k in f[n]} for n in (names if names is not None else f)
         }
+    edges = np.asarray(lib["group_edges"], dtype=float)[::-1]  # descending
+    for e in lib["entries"].values():
+        balance_thermal(e, edges)
     return lib
+
+
+def balance_thermal(entry: dict, edges_descending: np.ndarray) -> None:
+    """Scale each thermal group's scatter row (all orders) so scatter + absorption = total.
+
+    NJOY's thermal matrices (THERMR, then GROUPR on its MT 221+) fall short of the thermal
+    total by 0.1-0.3% a group. A thermal neutron in water scatters dozens of times before it
+    is absorbed, so the shortfall compounds: unbalanced, 5% of thermal neutrons in water were
+    simply lost, which made Sn's thermal flux 6% low (docs/standard-log.md). The totals match
+    OpenMC to 0.1%, so the rows are scaled to the totals, not the other way round."""
+    cutoff = float(entry.get("thermal_cutoff", 0.0))
+    thermal = edges_descending[:-1] <= cutoff * (1 + 1e-9)  # groups wholly below the cutoff
+    if not thermal.any():
+        return
+    row = entry["scatter"][0].sum(axis=1)
+    want = entry["total"] - entry["absorption"]
+    ok = thermal & (row > 0)
+    scale = np.ones_like(row)
+    scale[ok] = want[ok] / row[ok]
+    entry["scatter"] = entry["scatter"] * scale[None, :, None]
 
 
 def mix(lib: Mapping, composition: Mapping[str, float]) -> dict[str, np.ndarray]:
@@ -313,11 +336,11 @@ def mix(lib: Mapping, composition: Mapping[str, float]) -> dict[str, np.ndarray]
 
 
 def default_library() -> Path:
-    """The generic library to use: $ADJUTANT_XSLIB, else ~/adjutant-data/njoy80/xslib.h5 (the
+    """The generic library to use: $ADJUTANT_XSLIB, else ~/adjutant-data/njoy81/xslib.h5 (the
     NJOY library, scripts/build_njoylib.py)."""
     import os
 
-    return Path(os.environ.get("ADJUTANT_XSLIB", Path.home() / "adjutant-data/njoy80/xslib.h5"))
+    return Path(os.environ.get("ADJUTANT_XSLIB", Path.home() / "adjutant-data/njoy81/xslib.h5"))
 
 
 def collapse_vector(

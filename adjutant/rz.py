@@ -87,8 +87,10 @@ def solve(
     order: int = 3,
     tol: float = 1e-6,
     tgdsa: bool = True,
+    inner: str = "petsc_gmres",
     save_fluxes: Path | None = None,
     substitute: tuple[int, float] | None = None,
+    neutron_groups: int | None = None,
 ) -> dict:
     """Solve forward or adjoint on the mesh (nodes ``r``, ``x``; material ids [ir, ix]).
 
@@ -96,7 +98,9 @@ def solve(
     the flux integrated over the response box. Cells with id SUB + m are material m scaled by
     ``substitute`` = (m, density factor). Returns the estimate, the group fluxes integrated over
     both boxes, OpenSn's balance table, the number of groupsets and the times. Call under MPI with
-    the same arguments on every rank.
+    the same arguments on every rank. With coupled neutron-gamma cross sections, ``neutron_groups``
+    is the number of neutron groups (the gamma groups follow them): the thermal neutrons' upscatter
+    block then stops there, and each gamma group is solved on its own.
     """
     from mpi4py import MPI
     from pyopensn.aquad import GLCProductQuadrature2DRZ
@@ -142,22 +146,29 @@ def solve(
     xs = {i: x_ for i, x_ in xs.items() if i in np.unique(ids)}
 
     up = sn.upscatter_groups(library, [f"m{i}" for i in used if i != sn.VOID])
-    first_up = groups if up is None else up
+    n_n = groups if neutron_groups is None else neutron_groups
+    first_up = n_n if up is None else up
     quad = GLCProductQuadrature2DRZ(n_polar=polar, n_azimuthal=azimuthal, scattering_order=order)
     common = {
         "angular_quadrature": quad,
         "angle_aggregation_type": "azimuthal",
-        "inner_linear_method": "petsc_gmres",
+        "inner_linear_method": inner,
         "l_abs_tol": tol,
         "l_max_its": 500,
         "gmres_restart_interval": 10,
     }
-    # The thermal block couples by upscatter (forward) or downscatter (reversed adjoint).
-    thermal = (first_up, groups - 1) if not adjoint else (0, groups - 1 - first_up)
-    fast = range(0, first_up) if not adjoint else range(groups - first_up, groups)
-    sets = [{"groups_from_to": (g, g), **common} for g in fast]
-    if first_up < groups:
-        sets.append({"groups_from_to": thermal, **common, "apply_tgdsa": tgdsa})
+    # Fast neutrons and gammas one group at a time; the thermal neutrons as one block, coupled by
+    # upscatter (forward) or downscatter (the reversed adjoint, where the groups run backwards).
+    blocks = [(g, g, False) for g in range(first_up)]
+    if first_up < n_n:
+        blocks.append((first_up, n_n - 1, True))
+    blocks += [(g, g, False) for g in range(n_n, groups)]
+    if adjoint:
+        blocks = [(groups - 1 - b, groups - 1 - a, t) for a, b, t in blocks]
+    sets = [
+        {"groups_from_to": (a, b), **common, **({"apply_tgdsa": tgdsa} if t else {})}
+        for a, b, t in blocks
+    ]
     sets.sort(key=lambda s: s["groups_from_to"][0])
 
     if adjoint:

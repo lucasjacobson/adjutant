@@ -1,7 +1,7 @@
 """Caribu's multigroup library and response from the generic NJOY library: no OpenMC run.
 
 Mixes every material in materials.py from the per-nuclide NJOY library (adjutant.njoylib,
-default ~/adjutant-data/njoy80/xslib.h5, or $ADJUTANT_XSLIB), self-shields it (Bondarenko) and
+default ~/adjutant-data/njoy81/xslib.h5, or $ADJUTANT_XSLIB), self-shields it (Bondarenko) and
 collapses it to SCALE-44 cut at the top source energy (41 groups), P3. Writes runs/mgxs/:
 
   njoy.h5           OpenMC MGXS library, datasets m<id> for the base design's materials and

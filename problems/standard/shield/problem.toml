@@ -1,0 +1,10 @@
+# Shield: lower the effective dose rate (AP) in the tally by redesigning the material around the
+# source tube. Standard layout (adjutant/standard.py); run with
+# python scripts/standard.py shield COMMAND.
+objective = "minimize"
+response  = "dose"
+source    = "DD"
+# Hydrogenous moderators (water, polyethylene, the hydrides), thermal absorbers (borated and
+# lithium-loaded polyethylene, B4C), dense materials for fast neutrons (Fe, SS304, Cu, W, Pb)
+# and concrete.
+candidates = [42, 109, 112, 172, 189, 274, 275, 331, 364, 369, 392, 409, 1001]

@@ -1,0 +1,9 @@
+# Moderator: raise the U-235 fission rate in the tally (a thin target, scored at infinite
+# dilution) by redesigning the material around the source tube. Standard layout
+# (adjutant/standard.py); run with  python scripts/standard.py moderator COMMAND.
+objective = "maximize"
+response  = "u235-fission"
+source    = "DD"
+# Moderators, reflectors and the dense and hydride materials; no absorbers (they can only lower
+# a fission rate) and no air (void is always a candidate).
+candidates = [13, 25, 27, 69, 109, 112, 172, 189, 275, 364, 369, 391, 392, 409]

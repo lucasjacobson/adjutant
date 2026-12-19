@@ -1,0 +1,644 @@
+"""The standard r-z layout that the design problems share, and everything a problem needs on it.
+
+Every problem is the same geometry, symmetric about the x axis (dimensions in cm, ``Layout``):
+
+    r
+    30 +---------------------------------------------------------------+
+       |                         design region                         |
+       |                  (every cell not listed below)                |
+     5 |                                                   +----+      |
+     3 +=======================================+           |    |      |
+       |  source tube (void), SS304 wall 0.5    #  cap      |tally     |
+     0 +---------------------------------------+#----------+----+------+
+      -15                                      0 0.5       20   22     37  x
+
+- source tube: void, r < 2.5, from the back of the world to x = 0, with a 0.5 cm SS304 wall
+  (2.5 < r < 3) and a 0.5 cm SS304 end cap (0 < x < 0.5), the target backing;
+- source: a beam-target D-D or D-T source, a 320 keV deuteron beam 1 cm in radius stopping in a
+  thin titanium hydride film on the cap's face at x = 0, 10^11 n/s;
+- tally: a void cylinder r < 5, 20 < x < 22, where the response is scored;
+- design region: everything else inside r < 30, -15 < x < 37, water at the start; vacuum outside.
+
+A problem (problems/standard/<name>/problem.toml) picks the objective (maximize or minimize),
+the response (``u235-fission``, U-235 fission per atom in the tally, or ``dose``, the effective
+dose rate, AP), the default source, the candidates and any layout changes.
+``scripts/standard.py`` runs every step on it; outputs go to problems/standard/<name>/runs/
+(runs/<source>/ where they depend on the source).
+
+The Sn solves and the OpenMC checks emit the source isotropically (beam-target's positions and
+spectrum, directions uniform): OpenSn's r-z volume sources are isotropic. ``openmc --anisotropic``
+gives the real source's answer for comparison.
+"""
+
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+import tomllib
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+
+import numpy as np
+
+from adjutant import materials as compendium
+from adjutant import mgxs, rz, sn, xslib
+
+SS304 = 331
+SOURCES = ("DD", "DT")
+RESPONSES = ("u235-fission", "dose")
+FAST = 1e5  # eV: fast-fine groups keep every group of the generic library above this
+ORDER = int(os.environ.get("ADJUTANT_ORDER", 3))  # scattering order of the problem libraries
+STRENGTH = 1e11  # n/s
+BEAM = {"energy": "320 keV", "radius": 1.0}  # deuterons, both sources
+FILM = {  # the target film on the cap's face, thicker than the beam's range
+    "DD": {"name": "TiD1.5", "density": "2.6 g/cm3", "atoms": "{ Ti = 1.0, D = 1.5 }"},
+    "DT": {"name": "TiT1.5", "density": "2.68 g/cm3", "atoms": "{ Ti = 1.0, T = 1.5 }"},
+}
+
+
+SOURCE_DEPTH = 0.05  # cm: thickness of the Sn source layer
+
+
+@dataclass(frozen=True)
+class Layout:
+    radius: float = 30.0  # world
+    back: float = 15.0  # the world starts at x = -back
+    distance: float = 20.0  # source (x = 0) to the tally's front face
+    tally_radius: float = 5.0
+    tally_length: float = 2.0
+    beyond: float = 15.0  # world past the tally
+    tube_radius: float = 2.5  # inside
+    wall: float = 0.5  # SS304 wall and end cap
+    cell: float = 2.0  # target mesh size: 2 cm matched 1 cm to 1% (moderator, D-D)
+
+    @property
+    def end(self) -> float:
+        return self.distance + self.tally_length + self.beyond
+
+    # Boxes (rmin, rmax, xmin, xmax)
+    @property
+    def world(self):
+        return (0.0, self.radius, -self.back, self.end)
+
+    @property
+    def tube(self):
+        return (0.0, self.tube_radius, -self.back, 0.0)
+
+    @property
+    def tube_wall(self):
+        return (self.tube_radius, self.tube_radius + self.wall, -self.back, self.wall)
+
+    @property
+    def cap(self):
+        return (0.0, self.tube_radius, 0.0, self.wall)
+
+    @property
+    def source(self):
+        """Where the Sn solve puts the source: a thin layer of the cap's inner face, where the
+        beam stops (beam-target's film is 5 µm; the whole 0.5 cm cap put the source 0.25 cm nearer
+        the tally on average, 3-5% high)."""
+        return (0.0, BEAM["radius"], 0.0, SOURCE_DEPTH)
+
+    @property
+    def tally(self):
+        return (0.0, self.tally_radius, self.distance, self.distance + self.tally_length)
+
+
+@dataclass
+class Spec:
+    """A problem: problems/<name>/problem.toml."""
+
+    name: str
+    dir: Path
+    objective: str  # maximize | minimize
+    response: str
+    source: str
+    candidates: tuple[int, ...]
+    layout: Layout
+    groups: str = "fast-fine"  # neutron groups (group_edges)
+    start: int = compendium.WATER
+
+    @property
+    def minimize(self) -> bool:
+        return self.objective == "minimize"
+
+    @property
+    def gammas(self) -> bool:
+        """Coupled neutron-gamma transport: for a dose, which counts both."""
+        return self.response == "dose"
+
+    @property
+    def runs(self) -> Path:
+        return self.dir / "runs"
+
+    def source_runs(self, source: str | None = None) -> Path:
+        return self.runs / (source or self.source).lower()
+
+    @property
+    def library(self) -> Path:
+        return self.runs / "mgxs" / "njoy.h5"
+
+    @property
+    def response_file(self) -> Path:
+        return self.runs / "mgxs" / "response.npz"
+
+    @property
+    def void_xs(self) -> Path:
+        return self.runs / "mgxs" / "void.xs"
+
+
+def load(problem: str | Path) -> Spec:
+    """The problem in directory ``problem`` (or problems/standard/<problem>)."""
+    d = Path(problem)
+    if not (d / "problem.toml").exists():
+        d = Path(__file__).resolve().parents[1] / "problems" / "standard" / str(problem)
+    cfg = tomllib.loads((d / "problem.toml").read_text())
+    names = {f.name for f in fields(Layout)}
+    unknown = set(cfg.get("layout", {})) - names
+    if unknown:
+        raise ValueError(f"unknown layout keys {sorted(unknown)}")
+    spec = Spec(
+        name=d.name,
+        dir=d.resolve(),
+        objective=cfg["objective"],
+        response=cfg["response"],
+        source=cfg.get("source", "DD"),
+        candidates=tuple(cfg["candidates"]),
+        layout=replace(Layout(), **cfg.get("layout", {})),
+        groups=cfg.get("groups", "fast-fine"),
+    )
+    if spec.objective not in ("maximize", "minimize"):
+        raise ValueError(f"objective must be maximize or minimize, not {spec.objective}")
+    if spec.response not in RESPONSES:
+        raise ValueError(f"response must be one of {RESPONSES}, not {spec.response}")
+    if spec.source not in SOURCES:
+        raise ValueError(f"source must be one of {SOURCES}, not {spec.source}")
+    if spec.start not in spec.candidates:
+        raise ValueError(f"the start material {spec.start} must be a candidate")
+    return spec
+
+
+# --- Mesh ---
+
+
+def _nodes(planes, cell):
+    planes = sorted(set(planes))
+    counts = [
+        max(1, math.ceil((b - a) / cell - 1e-9))
+        for a, b in zip(planes[:-1], planes[1:], strict=True)
+    ]
+    return sn.mesh_nodes(planes, counts)
+
+
+def mesh(layout: Layout):
+    """Nodes r, x (a plane on every boundary, cells at most ``layout.cell``), the start material
+    map [ir, ix] with water in the design region, and the fixed cells [ir, ix]."""
+    L = layout
+    boxes = [L.world, L.tube, L.tube_wall, L.cap, L.source, L.tally]
+    r = _nodes([v for b in boxes for v in b[:2]], L.cell)
+    x = _nodes([v for b in boxes for v in b[2:]], L.cell)
+    steel = rz.in_box(r, x, L.tube_wall) | rz.in_box(r, x, L.cap)
+    fixed = steel | rz.in_box(r, x, L.tube) | rz.in_box(r, x, L.tally)
+    ids = np.where(fixed, sn.VOID, compendium.WATER)
+    ids[steel] = SS304
+    return r, x, ids, fixed
+
+
+# --- Source ---
+
+
+def beam_target_input(source: str) -> str:
+    film = FILM[source]
+    return f"""# beam-target input for the standard layout's {source} source (adjutant.standard).
+[materials."{film["name"]}"]
+phase   = "solid"
+density = "{film["density"]}"
+atoms   = {film["atoms"]}
+
+[regions.film]
+material      = "{film["name"]}"
+length        = "5 um"  # thicker than the beam's range: the beam stops in it
+position_bins = 20
+
+[cases.{source.lower()}]
+beam              = "deuteron"
+regions           = ["film"]
+beam_energy_entry = "{BEAM["energy"]}"
+yield_total       = {STRENGTH:g}  # n/s
+beam_radius_entry = "{BEAM["radius"]:g} cm"
+angle_bin_width   = "3 deg"
+energy_bin_width  = "0.01 MeV"
+stopping_power    = "icru49"
+nuclear_data      = ["drosg"]
+beam_direction    = "+x"
+entry_position    = ["0 cm", "0 cm", "0 cm"]
+"""
+
+
+def source_h5(spec: Spec, source: str) -> Path:
+    return spec.source_runs(source) / "source" / source.lower() / "source.h5"
+
+
+def make_source(spec: Spec, source: str) -> Path:
+    """Run beam-target for ``source`` (once); returns its source.h5."""
+    out = source_h5(spec, source)
+    if out.exists():
+        return out
+    top = out.parents[1]
+    top.mkdir(parents=True, exist_ok=True)
+    toml = top / "source.toml"
+    toml.write_text(beam_target_input(source))
+    subprocess.run(["beam-target", str(toml), "-o", str(top), "--no-plots"], check=True)
+    return out
+
+
+def openmc_sources(spec: Spec, source: str, isotropic: bool = True):
+    """beam-target's sources (one per depth and angle bin); directions uniform if isotropic."""
+    import openmc
+    from beamtarget.openmc_source import get_openmc_sources
+
+    srcs = get_openmc_sources(make_source(spec, source))
+    if isotropic:
+        for s in srcs:
+            s.angle = openmc.stats.Isotropic()
+    return srcs
+
+
+# --- Library and response ---
+
+
+def group_edges(fine, name: str = "fast-fine") -> np.ndarray:
+    """Neutron group edges (eV, ascending). 'fast-fine': SCALE-44 below FAST and the generic
+    library's own groups above (78 groups); otherwise an openmc.mgxs structure (e.g. SCALE-44),
+    whose edges must be edges of the generic library."""
+    coarse = np.asarray(mgxs.energy_groups("SCALE-44").group_edges, dtype=float)
+    fine = np.asarray(fine, dtype=float)
+    if name == "fast-fine":
+        return np.union1d(coarse[coarse <= FAST], fine[fine > FAST])
+    if name == "fine":
+        return fine
+    return np.asarray(mgxs.energy_groups(name).group_edges, dtype=float)
+
+
+def dose_coefficients(fine, particle="neutron") -> np.ndarray:
+    """Effective dose per fluence, AP (pSv cm²), at each fine group's middle, highest first."""
+    import openmc.data
+
+    e, c = openmc.data.dose_coefficients(particle, geometry="AP")
+    mid = np.sqrt(fine[1:] * fine[:-1])
+    return np.exp(np.interp(np.log(mid), np.log(e), np.log(c)))[::-1]
+
+
+def endf_dir() -> Path:
+    """ENDF-6 evaluations (neutrons/, photoat/): $ADJUTANT_ENDF, else ~/adjutant-data/endf81."""
+    return Path(os.environ.get("ADJUTANT_ENDF", Path.home() / "adjutant-data/endf81"))
+
+
+def build_library(spec: Spec, library: Path | None = None) -> None:
+    """The candidates and the fixed materials, mixed from the NJOY library, Bondarenko-shielded
+    as infinite media of themselves, collapsed to fast-fine groups at P3; and the response per
+    group (U-235 fission at infinite dilution, barns; or dose per fluence, pSv cm²).
+
+    For a dose the library is coupled neutron-gamma (adjutant.gammalib): the neutron groups, then
+    the 24 gamma groups, with photon production at infinite dilution; the gamma data are made
+    with NJOY on first use (needs njoy on the PATH and ``endf_dir``). Its "group structure" is
+    then only group numbers; the energies are in the response file."""
+    from adjutant import gammalib
+
+    library = library or xslib.default_library()
+    materials = compendium.candidates(sorted({*spec.candidates, SS304}))
+    names = set()
+    for m in materials.values():
+        names |= set(xslib.entries_for([m]))
+    if spec.response == "u235-fission":
+        names.add("U235")
+    lib = xslib.load(library, sorted(names))
+    fine, weights = lib["group_edges"], lib["weights"]
+    edges = group_edges(fine, spec.groups)
+    gam = None
+    if spec.gammas:
+        nuclides = sorted({n for m in materials.values() for n in m.get_nuclide_atom_densities()})
+        elements = sorted({gammalib.element_of(n) for n in nuclides})
+        gammalib.build(endf_dir(), Path(library).parent, nuclides, elements, fine, order=ORDER)
+        gam = gammalib.load(library, nuclides, elements)
+    out = {}
+    for mid, m in materials.items():
+        xs = xslib.collapse(xslib.material_xs(lib, m, shield=True), fine, weights, edges)
+        if gam is not None:
+            production, photon = gammalib.material_gamma(gam, m)
+            production = gammalib.collapse_rows(production, fine, weights, edges)
+            xs = gammalib.coupled(xs, production, photon)
+        out[f"m{mid}"] = xs
+        print(f"m{mid} {m.name}: shielded", flush=True)
+    n_n = len(edges) - 1
+    n_g = len(gammalib.GAMMA_EDGES) - 1 if gam is not None else 0
+    spec.library.parent.mkdir(parents=True, exist_ok=True)
+    structure = edges if gam is None else np.arange(n_n + n_g + 1, dtype=float)
+    xslib.write_openmc(spec.library, out, structure, order=ORDER)
+    if spec.response == "u235-fission":
+        per_group = xslib.collapse_vector(lib["entries"]["U235"]["fission"], fine, weights, edges)
+    else:
+        per_group = xslib.collapse_vector(dose_coefficients(fine), fine, weights, edges)
+        if gam is not None:
+            per_group = np.concatenate(
+                [per_group, dose_coefficients(gammalib.GAMMA_EDGES, "photon")]
+            )
+    extra = {"gamma_edges": gammalib.GAMMA_EDGES} if gam is not None else {}
+    np.savez(
+        spec.response_file,
+        group_edges=edges,
+        response=per_group,
+        kind=spec.response,
+        neutron_groups=n_n,
+        **extra,
+    )
+    sn.write_void_xs(spec.void_xs, n_n + n_g)
+    print(
+        f"wrote {spec.library} ({len(out)} materials, {n_n} neutron + {n_g} gamma groups, P{ORDER})"
+    )
+
+
+def response_vector(spec: Spec) -> np.ndarray:
+    """Response per group per unit flux integrated over the tally: its mean over the tally
+    (fissions per U-235 atom per second, or pSv/s)."""
+    rsp = np.load(spec.response_file)
+    scale = 1e-24 if spec.response == "u235-fission" else 1.0  # barns -> cm²
+    return rsp["response"] * scale / rz.volume(spec.layout.tally)
+
+
+def source_density(spec: Spec, source: str) -> np.ndarray:
+    """Emission per cm³ per group in the Sn source box (highest group first)."""
+    cache = spec.source_runs(source) / "source-groups.npz"
+    edges = np.load(spec.response_file)["group_edges"]
+    if cache.exists():
+        c = np.load(cache)
+        if np.array_equal(c["group_edges"], edges):
+            return c["density"]
+    rate = sn.group_strengths(openmc_sources(spec, source), edges)
+    n_all = len(np.load(spec.response_file)["response"])
+    rate = np.concatenate([rate, np.zeros(n_all - len(rate))])  # no gamma source
+    density = rate / rz.volume(spec.layout.source)
+    np.savez(cache, group_edges=edges, density=density)
+    return density
+
+
+UNITS = {"u235-fission": "fissions per U-235 atom per s", "dose": "pSv/s"}
+
+
+# --- Sn ---
+
+
+def sn_solve(spec, source, mode, ids=None, library=None, save_fluxes=None, **kw) -> dict:
+    """rz.solve on the layout's mesh; ``ids`` defaults to the start design. Call under MPI."""
+    from mpi4py import MPI
+
+    r, x, start, _ = mesh(spec.layout)
+    if MPI.COMM_WORLD.rank == 0:
+        source_density(spec, source)  # computed once, then read from the cache by every rank
+    MPI.COMM_WORLD.Barrier()
+    kw.setdefault("polar", 32)
+    kw.setdefault("azimuthal", 64)
+    kw.setdefault("order", ORDER)
+    return rz.solve(
+        mode,
+        r,
+        x,
+        start if ids is None else ids,
+        library or spec.library,
+        spec.layout.source,
+        source_density(spec, source),
+        spec.layout.tally,
+        response_vector(spec),
+        spec.void_xs,
+        save_fluxes=save_fluxes,
+        neutron_groups=int(np.load(spec.response_file)["neutron_groups"]),
+        **kw,
+    )
+
+
+# --- OpenMC ---
+
+
+def u235_fission_filter():
+    """U-235 microscopic fission cross section (barns) at the temperature nearest 294 K."""
+    import openmc
+    import openmc.data
+
+    lib = openmc.data.DataLibrary.from_xml()
+    path = next(m["path"] for m in lib.libraries if "U235" in m["materials"])
+    u235 = openmc.data.IncidentNeutron.from_hdf5(path)
+    temp = min(u235.temperatures, key=lambda t: abs(float(t.rstrip("K")) - 294))
+    return openmc.EnergyFunctionFilter.from_tabulated1d(u235[18].xs[temp])
+
+
+def response_tallies(spec: Spec, cells) -> list:
+    """The response in ``cells``: U-235 fission (flux x σ_f), or the dose from neutrons and, with
+    gammas, from photons (flux x dose coefficients, one tally per particle)."""
+    import openmc
+
+    if spec.response == "u235-fission":
+        t = openmc.Tally(name="response neutron")
+        t.filters = [openmc.CellFilter(cells), u235_fission_filter()]
+        t.scores = ["flux"]
+        return [t]
+    out = []
+    for particle in ("neutron", "photon") if spec.gammas else ("neutron",):
+        e, c = openmc.data.dose_coefficients(particle, geometry="AP")
+        t = openmc.Tally(name=f"response {particle}")
+        t.filters = [
+            openmc.CellFilter(cells),
+            openmc.ParticleFilter([particle]),
+            openmc.EnergyFunctionFilter(e, c, interpolation="log-log"),
+        ]
+        t.scores = ["flux"]
+        out.append(t)
+    return out
+
+
+def read_response(spec: Spec, statepoint: Path, parts: bool = False):
+    """The mean response and its standard deviation (OpenMC already scales by the source
+    strength); with ``parts``, also {particle: (mean, std)}."""
+    import openmc
+
+    k = (1e-24 if spec.response == "u235-fission" else 1.0) / rz.volume(spec.layout.tally)
+    each = {}
+    with openmc.StatePoint(statepoint) as sp:
+        for t in sp.tallies.values():
+            if t.name.startswith("response "):
+                each[t.name.split()[1]] = (
+                    float(t.mean.sum() * k),
+                    float(math.sqrt((t.std_dev**2).sum()) * k),
+                )
+    mean = sum(m for m, _ in each.values())
+    std = math.sqrt(sum(sd**2 for _, sd in each.values()))
+    return (mean, std, each) if parts else (mean, std)
+
+
+def settings(spec, source, particles, batches, isotropic=True, windows=None):
+    """Fixed-source settings; ``windows`` (cadis_windows) turns weight windows on."""
+    import openmc
+
+    s = openmc.Settings()
+    if windows:
+        s.weight_windows = windows
+        s.weight_windows_on = True
+    s.run_mode = "fixed source"
+    s.particles, s.batches = particles, batches
+    s.source = openmc_sources(spec, source, isotropic)
+    s.photon_transport = spec.gammas
+    s.output = {"tallies": False}
+    return s
+
+
+def csg_model(spec, source, particles, batches, isotropic=True, windows=None):
+    """The start design as CSG cylinders about the x axis."""
+    import openmc
+
+    L = spec.layout
+    # One surface per position, shared by every cell that touches it; the world's are vacuum.
+    planes, cylinders = {}, {}
+
+    def plane(v):
+        if v not in planes:
+            edge = v in (L.world[2], L.world[3])
+            planes[v] = openmc.XPlane(v, boundary_type="vacuum" if edge else "transmission")
+        return planes[v]
+
+    def cylinder(v):
+        if v not in cylinders:
+            edge = v == L.radius
+            cylinders[v] = openmc.XCylinder(r=v, boundary_type="vacuum" if edge else "transmission")
+        return cylinders[v]
+
+    def cyl(b):
+        reg = -cylinder(b[1]) & +plane(b[2]) & -plane(b[3])
+        return reg if b[0] == 0 else reg & +cylinder(b[0])
+
+    water, steel = compendium.material(compendium.WATER), compendium.material(SS304)
+    world = cyl(L.world)
+    tube = openmc.Cell(name="tube", region=cyl(L.tube))
+    wall = openmc.Cell(name="wall", fill=steel, region=cyl(L.tube_wall))
+    cap = openmc.Cell(name="cap", fill=steel, region=cyl(L.cap))
+    tally = openmc.Cell(name="tally", region=cyl(L.tally))
+    fixed = [tube, wall, cap, tally]
+    design = openmc.Cell(name="design", fill=water, region=world)
+    for c in fixed:
+        design.region &= ~c.region
+    model = openmc.Model(geometry=openmc.Geometry([*fixed, design]))
+    model.materials = openmc.Materials([water, steel])
+    model.settings = settings(spec, source, particles, batches, isotropic, windows)
+    model.tallies = openmc.Tallies(response_tallies(spec, [tally]))
+    return model
+
+
+def ring_check(spec, source, frac, candidates, particles, batches, run_dir, windows=None):
+    """OpenMC on the ring model of a design (``frac`` [ir, ix, candidate])."""
+    import openmc
+
+    r, x, _, _ = mesh(spec.layout)
+    tally = rz.in_box(r, x, spec.layout.tally)
+    model, cells = rz.ring_model(r, x, frac, candidates, tally)
+    model.settings = settings(spec, source, particles, batches, windows=windows)
+    model.tallies = openmc.Tallies(response_tallies(spec, cells))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return read_response(spec, model.run(cwd=run_dir))
+
+
+# --- Running solves from Python (the design loop, CADIS) ---
+
+
+def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log) -> float:
+    """scripts/standard.py sn under mpiexec, fluxes saved in ``flux_dir``; returns its estimate.
+    ``ids_file`` and ``lib_file`` may be None for the start design and library."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "standard.py"
+    env = dict(os.environ, OMPI_MCA_hwloc_base_use_hwthreads_as_cpus="1")
+    cmd = ["mpiexec", "-n", str(ranks), sys.executable, "-u", str(script)]
+    cmd += [str(spec.dir), "sn", mode, "--source", source, "--save-fluxes", str(flux_dir)]
+    if ids_file is not None:
+        cmd += ["--ids", str(ids_file)]
+    if lib_file is not None:
+        cmd += ["--library", str(lib_file)]
+    t0 = time.time()
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "w") as f:
+        proc = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.STDOUT)
+    m = re.search(r"estimate: ([0-9.eE+-]+)", Path(log).read_text())
+    if proc.returncode != 0 or not m:
+        raise RuntimeError(f"{mode} solve failed; see {log}")
+    value = float(m.group(1))
+    print(f"  {mode}: R = {value:.5e} ({time.time() - t0:.0f} s)", flush=True)
+    return value
+
+
+def cadis_windows(spec, source, work: Path, ids_file=None, lib_file=None, ranks: int = 12):
+    """CADIS weight windows (adjutant.cadis) for a design: an adjoint solve of it, saved in
+    ``work``, turned into OpenMC weight windows."""
+    from adjutant import cadis
+
+    flux_dir = Path(work) / "adjoint-fluxes"
+    run_sn(spec, source, "adjoint", ids_file, lib_file, flux_dir, ranks, Path(work) / "adjoint.log")
+    r, x, _, _ = mesh(spec.layout)
+    importance = cadis.adjoint_scalar(flux_dir / "adjoint_", ranks, r, x)
+    vol = np.pi * np.diff(r**2)[:, None] * np.diff(x)[None, :]
+    target = cadis.target_weights(
+        importance, source_density(spec, source), rz.in_box(r, x, spec.layout.source), vol
+    )
+    rsp = np.load(spec.response_file)
+    gamma = rsp["gamma_edges"] if "gamma_edges" in rsp else None
+    return cadis.weight_windows(r, x, target, rsp["group_edges"], gamma)
+
+
+# --- Design loop ---
+
+
+def design(spec: Spec, source: str, args) -> None:
+    """adjutant.design.run on the layout: free cells are the design region."""
+    from adjutant import dr_rz
+    from adjutant.design import Problem, Settings, read_library, run
+
+    r, x, ids, fixed = mesh(spec.layout)
+    d_r, d_x = np.diff(r), np.diff(x)
+    chord = (2 / (1 / d_r[:, None] + 1 / d_x[None, :]))[..., None]
+    vol = (np.pi * np.diff(r**2)[:, None] * d_x[None, :])[..., None]
+    centres = [
+        c[..., None] for c in np.meshgrid(sn.cell_centres(r), sn.cell_centres(x), indexing="ij")
+    ]
+    groups = len(np.load(spec.response_file)["response"])
+    flux_dir = args.flux_dir / spec.name / args.name
+    fwd, adj = flux_dir / "forward_", flux_dir / "adjoint_"
+    out = spec.source_runs(source) / "design" / args.name
+    out.mkdir(parents=True, exist_ok=True)
+
+    def solve(mode, ids_file, lib_file, log):
+        return run_sn(spec, source, mode, ids_file, lib_file, flux_dir, args.ranks, log)
+
+    def dr_map(ids_, xs):
+        sens = dr_rz.sensitivities(fwd, adj, args.ranks, r, x)
+        return dr_rz.substitution_map(sens, ids_[..., 0], xs, problem.candidates)[..., None]
+
+    in_library = sorted(read_library(spec.library, groups)[0])
+    s = Settings.from_args(args)
+    s.minimize = spec.minimize
+    # Materials in the library that are not candidates (the fixed SS304) never fill a cell.
+    s.exclude = sorted(
+        {*s.exclude, *(c for c in in_library if c not in (sn.VOID, *spec.candidates))}
+    )
+    problem = Problem(
+        start_ids=ids[..., None],
+        library=spec.library,
+        groups=groups,
+        fixed=fixed[..., None],
+        chord=chord,
+        vol=vol,
+        centres=centres,
+        density={c: compendium.material(c).density for c in in_library if c != sn.VOID},
+        solve=solve,
+        dr_map=dr_map,
+    )
+    (out / "problem.json").write_text(
+        json.dumps({"problem": spec.name, "source": source, "objective": spec.objective}, indent=1)
+    )
+    run(problem, s, out)
