@@ -1,226 +1,29 @@
-"""Materials for the caribu problem: the three in the base design and the candidates for δR.
+"""Caribu's materials, from the compendium in adjutant.materials: the base design's aluminium,
+iron and water, the U-235 of the target, and the candidates for δR.
 
-Compositions are atom fractions from the PNNL Compendium of Material Composition Data for
-Radiation Transport Modeling (PNNL-15870 Rev. 1), with that document's densities. Material IDs are
-the compendium entry numbers.
+Two candidate lists:
+
+  CANDIDATES  the default (library.py writes runs/mgxs/njoy-reflector.h5): moderators (H2O,
+              polyethylene, ZrH2, TiH2), reflectors that absorb little (Be, BeO, graphite, D2O,
+              Pb), dense metals for fast neutrons (Fe, Cu, W), concrete, and the base design's Al.
+              Left out of PADVANTG's list: air (void already), the absorbers B, borated
+              polyethylene and Gd (absorbing can only lower the fission rate), and Zircaloy
+              (cladding, nearly transparent).
+  PADVANTG    PADVANTG's problem-1 list (its ADVANTG input), kept so that the documented runs
+              reproduce (library.py --set padvantg writes runs/mgxs/njoy.h5).
+
+U-235 is not a candidate: δR has no fission term.
 """
 
-import openmc
+from adjutant.materials import ALUMINUM, IRON, URANIUM, WATER, material  # noqa: F401
+from adjutant.materials import candidates as _compendium
 
-# id: (name, density g/cm3, {nuclide: atom fraction}, thermal scattering tables)
-_DATA: dict[int, tuple[str, float, dict[str, float], tuple[str, ...]]] = {
-    4: (
-        "Air (dry, near sea level)",
-        0.001205,
-        {
-            "C12": 1.48583129e-04,
-            "C13": 1.60703476e-06,
-            "N14": 7.81575372e-01,
-            "N15": 2.85532775e-03,
-            "O16": 2.10235865e-01,
-            "O17": 8.00842335e-05,
-            "Ar36": 1.55828794e-05,
-            "Ar38": 2.93813883e-06,
-            "Ar40": 4.65260590e-03,
-        },
-        (),
-    ),
-    13: (
-        "Aluminum, alloy 6061-O",
-        2.7,
-        {
-            "Mg24": 8.81692516e-03,
-            "Mg25": 1.11620777e-03,
-            "Mg26": 1.22894475e-03,
-            "Al27": 9.77329808e-01,
-            "Si28": 5.34502750e-03,
-            "Si29": 2.71531547e-04,
-            "Si30": 1.79205025e-04,
-            "Ti46": 4.09605478e-05,
-            "Ti47": 3.69389668e-05,
-            "Ti48": 3.66013526e-04,
-            "Ti49": 2.68601896e-05,
-            "Ti50": 2.57182591e-05,
-            "Cr50": 4.42073981e-05,
-            "Cr52": 8.52495669e-04,
-            "Cr53": 9.66661656e-05,
-            "Cr54": 2.40622547e-05,
-            "Mn55": 4.32586048e-04,
-            "Fe54": 1.16078444e-04,
-            "Fe56": 1.82218333e-03,
-            "Fe57": 4.20821596e-05,
-            "Fe58": 5.60036291e-06,
-            "Cu63": 8.11854080e-04,
-            "Cu65": 3.62193758e-04,
-            "Zn64": 2.97895860e-04,
-            "Zn66": 1.68001875e-04,
-            "Zn67": 2.44762919e-05,
-            "Zn68": 1.11779105e-04,
-            "Zn70": 3.69567774e-06,
-        },
-        ("c_Al27",),
-    ),
-    25: ("Beryllium (Be)", 1.848, {"Be9": 1.0}, ("c_Be",)),
-    27: (
-        "Beryllium Oxide (BeO)",
-        3.01,
-        {"Be9": 0.5, "O16": 0.498785, "O17": 0.00019},
-        ("c_Be_in_BeO", "c_O_in_BeO"),
-    ),
-    41: ("Boron (B)", 2.37, {"B10": 0.199, "B11": 0.801}, ()),
-    69: (
-        "Carbon, Graphite (reactor grade)",
-        1.7,
-        {
-            "B10": 2.21083158e-07,
-            "B11": 8.89887483e-07,
-            "C12": 9.89298901e-01,
-            "C13": 1.06999881e-02,
-        },
-        ("c_Graphite",),
-    ),
-    109: (
-        "Concrete, Regulatory Concrete (developed for U.S. NRC)",
-        2.3,
-        {
-            "H1": 1.68018339e-01,
-            "H2": 1.93243313e-05,
-            "O16": 5.61814343e-01,
-            "O17": 2.14009493e-04,
-            "Na23": 2.13651047e-02,
-            "Al27": 2.13429206e-02,
-            "Si28": 1.87425486e-01,
-            "Si29": 9.52136022e-03,
-            "Si30": 6.28389451e-03,
-            "Ca40": 1.80258406e-02,
-            "Ca42": 1.20307392e-04,
-            "Ca43": 2.51027788e-05,
-            "Ca44": 3.87884420e-04,
-            "Ca46": 7.43786040e-07,
-            "Ca48": 3.47719974e-05,
-            "Fe54": 2.48181142e-04,
-            "Fe56": 3.89591317e-03,
-            "Fe57": 8.99736252e-05,
-            "Fe58": 1.19738378e-05,
-        },
-        ("c_H_in_H2O",),  # hydrogen bound in the concrete's water
-    ),
-    112: ("Copper (Cu)", 8.96, {"Cu63": 0.6915, "Cu65": 0.3085}, ()),
-    144: (
-        "Gadolinium (Gd)",
-        7.9004,
-        {
-            "Gd152": 0.002,
-            "Gd154": 0.0218,
-            "Gd155": 0.148,
-            "Gd156": 0.2047,
-            "Gd157": 0.1565,
-            "Gd158": 0.2484,
-            "Gd160": 0.2186,
-        },
-        (),
-    ),
-    172: (
-        "Iron (Fe)",
-        7.874,
-        {"Fe54": 0.05845, "Fe56": 0.91754, "Fe57": 0.02119, "Fe58": 0.00282},
-        ("c_Fe56",),
-    ),
-    274: (
-        "Polyethylene, Borated",
-        1.0,
-        {
-            "H1": 6.27686945e-01,
-            "H2": 7.21923008e-05,
-            "B10": 9.29121429e-03,
-            "B11": 3.73983047e-02,
-            "C12": 3.22067944e-01,
-            "C13": 3.48339937e-03,
-        },
-        ("c_H_in_CH2",),
-    ),
-    275: (
-        "Polyethylene, Non-borated (C2H4)",
-        0.93,
-        {
-            "H1": 6.66590333e-01,
-            "H2": 7.66667050e-05,
-            "C12": 3.29766337e-01,
-            "C13": 3.56666310e-03,
-        },
-        ("c_H_in_CH2",),
-    ),
-    391: (
-        "Water, Heavy (D2O)",
-        1.1044,
-        {"H2": 0.666667, "O16": 3.32523001e-01, "O17": 1.26666540e-04},
-        ("c_D_in_D2O",),
-    ),
-    392: (
-        "Water, Liquid (H2O)",
-        0.997,
-        {
-            "H1": 6.66590333e-01,
-            "H2": 7.66667050e-05,
-            "O16": 3.32523001e-01,
-            "O17": 1.26666540e-04,
-        },
-        ("c_H_in_H2O",),
-    ),
-    406: (
-        "Zircaloy-4",
-        6.56,
-        {
-            "O16": 6.77280385e-03,
-            "O17": 2.57993470e-06,
-            "Cr50": 7.56679000e-05,
-            "Cr52": 1.45918013e-03,
-            "Cr53": 1.65459314e-04,
-            "Cr54": 4.11863253e-05,
-            "Fe54": 1.89454170e-04,
-            "Fe56": 2.97402531e-03,
-            "Fe57": 6.86832141e-05,
-            "Fe58": 9.14047493e-06,
-            "Zr90": 5.02950057e-01,
-            "Zr91": 1.09681237e-01,
-            "Zr92": 1.67650019e-01,
-            "Zr94": 1.69898387e-01,
-            "Zr96": 2.73714317e-02,
-            "Sn112": 1.03564670e-04,
-            "Sn114": 7.04666827e-05,
-            "Sn115": 3.63010184e-05,
-            "Sn116": 1.55240237e-03,
-            "Sn117": 8.19975944e-04,
-            "Sn118": 2.58591372e-03,
-            "Sn119": 9.17134552e-04,
-            "Sn120": 3.47849170e-03,
-            "Sn122": 4.94334456e-04,
-            "Sn124": 6.18184989e-04,
-        },
-        (),
-    ),
-    501: ("Uranium-235", 19.1, {"U235": 1.0}, ()),
-}
-
-# Base design
-ALUMINUM = 13
-IRON = 172
-WATER = 392
-URANIUM = 501
+CANDIDATES = (13, 25, 27, 69, 109, 112, 172, 189, 275, 364, 369, 391, 392, 409)
+PADVANTG = (4, 13, 25, 27, 41, 69, 109, 112, 144, 172, 274, 275, 391, 392, 406)
+SETS = {"reflector": CANDIDATES, "padvantg": PADVANTG}
+LIBRARIES = {"reflector": "njoy-reflector.h5", "padvantg": "njoy.h5"}
 
 
-def material(mid: int) -> openmc.Material:
-    """A new openmc.Material for compendium entry ``mid``."""
-    name, density, nuclides, sab = _DATA[mid]
-    m = openmc.Material(material_id=mid, name=name)
-    m.set_density("g/cm3", density)
-    for nuc, frac in nuclides.items():
-        m.add_nuclide(nuc, frac, "ao")
-    for table in sab:
-        m.add_s_alpha_beta(table)
-    return m
-
-
-def candidates() -> dict[int, openmc.Material]:
-    """Every material in the candidate set, as new objects keyed by ID."""
-    return {mid: material(mid) for mid in _DATA}
+def candidates(ids=CANDIDATES):
+    """Caribu's δR candidates and the target's U-235, as new objects keyed by ID."""
+    return _compendium((*ids, URANIUM))

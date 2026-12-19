@@ -2,7 +2,7 @@
 
 A record of what was run on the caribu test problem, what was tried, what worked, what didn't,
 and why the code looks the way it does. Written 2026-12-17 and kept up to date since, covering
-the work from 2026-12-15 to 2026-12-18. The README holds the current status and how to run
+the work from 2026-12-15 to 2026-12-19. The README holds the current status and how to run
 things; this file keeps the reasoning and the cases behind it.
 
 Figures are numbered in order. Each image also names its run in its title; runs are the folders
@@ -566,6 +566,43 @@ cells (pale colours) or mixed with air, and no metal reflector.
 The constrained designs are fractional mixtures; `buildable.py` (section 5.3) is written for the
 unconstrained run's five parts and has not been applied to them.
 
+### 5.5 A newer candidate list
+
+The candidates so far were PADVANTG's 15 materials. Each problem now has its own list
+(`problems/caribu/materials.py`, `SETS`), and caribu's new default (`CANDIDATES`, 14) drops the
+materials that cannot help a fission rate and adds the dense and hydride materials added for
+the shield problem ([shield-log.md](shield-log.md), section 4.2):
+
+- **Dropped:** air (void already); elemental B, borated polyethylene and Gd (absorbers lower the
+  fission rate); Zircaloy.
+- **Added:** lead (189), TiH₂ (364), tungsten (369) and ZrH₂ (409), PNNL entries.
+
+`library.py` writes both libraries, `runs/mgxs/njoy.h5` (PADVANTG's list, still the solves'
+default, so the earlier runs reproduce) and `njoy-reflector.h5` (the new list); `design.py
+--library` picks one. Each run saves its candidate order (`candidates.json`), so its plots and
+OpenMC checks read it correctly whichever library it used.
+
+The r-z loop rerun with the new list (`rz-reflector`, no limits; same mesh and checks as section
+5.2):
+
+| Run | Candidates | Iterations (rejected) | Minutes | Sn × start | OpenMC R | OpenMC × start | Sn vs OpenMC |
+|---|---|---|---|---|---|---|---|
+| `rz` (section 5.2) | PADVANTG's 15 | 21 (5) | 19 | ×28.34 | 1.505e10 ± 0.09% | ×29.03 | −2.24% |
+| `rz-reflector` | new 14 | 23 (6) | 19 | ×28.57 | 1.512e10 ± 0.10% | ×29.17 | −1.91% |
+
+The new list changes almost nothing: 0.5% more in OpenMC, outside OpenMC's uncertainty but
+small next to the Sn error. The design (Figure 11) is section 5.2's: a BeO body
+(39 L, 118 kg), a polyethylene skin and moderator (22 L), a D₂O layer before the target and a Be
+sleeve on the beam tube. Of the new materials only ZrH₂ is used, 0.8 L just behind the source,
+where it beats polyethylene as a moderator. Lead, tungsten and TiH₂ are practically unused:
+dense metals cannot compete with BeO as a reflector here. Dropping the absorbers changed nothing
+in the result; it only takes five useless options away from every move.
+
+![Figure 11](img/rz-reflector-mix.png)
+
+**Figure 11.** r-z run with the newer candidate list (`rz-reflector`), iterations 0, 4, 6, 7, 8
+and 22. ZrH₂, TiH₂ and W share the grey.
+
 ## 6. Dead ends and why
 
 | Tried | Why it was dropped |
@@ -599,5 +636,4 @@ unconstrained run's five parts and has not been applied to them.
 - A cost limit (cost per kg per material) alongside the mass limit.
 - Rebuild the NJOY library from ENDF/B-VIII.1, which also adds about 80 thermal-scattering tables.
 - Shield each δR substitution for the cell it fills (the cell's chord as escape term).
-- A second test problem, e.g. reducing a dose behind a shield, to show the method isn't tuned to
-  caribu.
+- A second test problem: done, a neutron shield, in [shield-log.md](shield-log.md).

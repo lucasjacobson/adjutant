@@ -87,7 +87,14 @@ ruff check --fix . && ruff format .       # fix everything
     an adaptive trust region, mass limits, excluded materials and keep-out regions. A problem
     supplies a `Problem` (start material map, frozen cells, cell volumes and chords, densities,
     and `solve` and `dr_map` callables); `add_arguments` gives its script the loop's options and
-    `run` does the rest. `problems/caribu/design.py` is the example.
+    `run` does the rest. `problems/caribu/design.py` is the example. `--minimize` lowers the
+    response instead (gain ln(R_start/R)). Each run saves its candidate order in
+    `candidates.json`.
+  - `rz.py`: the OpenSn r-z forward and adjoint solve and the OpenMC ring model that the r-z
+    problems share.
+  - `materials.py`: the material compendium, PNNL Compendium entries by their PNNL number, plus
+    two made here (501, caribu's U-235; 1001, polyethylene with 7.5 wt% LiF, 95% Li-6).
+    `candidates(ids)` gives a problem its candidate list.
 - `problems/`: test problems, each an OpenMC model with scripts to run it; outputs go in its
   `runs/` (gitignored). Each is described in its `model.py`.
   - `caribu/`: a D-D neutron source in a water moderator, behind which a U-235 target's fission
@@ -97,7 +104,8 @@ ruff check --fix . && ruff format .       # fix everything
     once; `$ADJUTANT_XSLIB` points elsewhere), about 7 minutes in all:
 
         cd problems/caribu
-        python library.py      # runs/mgxs/njoy.h5 (every material, shielded) + njoy-response.npz
+        python library.py      # runs/mgxs/njoy.h5 (PADVANTG's list), njoy-reflector.h5 (newer
+                               # list), njoy-response.npz
         python sn_prep.py      # mesh, source, adjoint source; records the library
         mpiexec -n 12 python sn_solve.py forward --save-fluxes DIR
         mpiexec -n 12 python sn_solve.py adjoint --save-fluxes DIR
@@ -113,6 +121,7 @@ ruff check --fix . && ruff format .       # fix everything
         python design.py --geometry rz --name rz    # design loop on the r-z mesh
         python design.py --geometry rz --name rz-50kg --max-mass 50   # with a mass limit
         python design.py --geometry rz --name rz-nobe --exclude 25 27 # no Be or BeO
+        python design.py --geometry rz --name rz-reflector --library runs/mgxs/njoy-reflector.h5
         python check_design.py --geometry rz --name rz --iteration 0 --iteration 20
         python buildable.py                         # whole materials, then five turned parts
         python check_design.py --geometry rz --name rz-build --iteration 1 --iteration 3
@@ -122,12 +131,15 @@ ruff check --fix . && ruff format .       # fix everything
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
     OpenSn, and `generic_mgxs.py` (Monte Carlo generic; `dr_map.py --library generic`).
     `dr_map.py --solver advantg` makes the δR map from an ADVANTG run instead.
+  - `shield/`: a Cf-252 source, a water shield the loop redesigns, and the neutron dose rate in
+    a detector behind it, lowered (r-z only). See [docs/shield-log.md](docs/shield-log.md),
+    section 6, for the commands.
 - `local/`: gitignored scratch space. Code in it can `import adjutant`.
 
 ## Status
 
-The full record of what was run on caribu, what was tried and why, is in
-[docs/caribu-log.md](docs/caribu-log.md).
+The full record of what was run, what was tried and why, is in
+[docs/caribu-log.md](docs/caribu-log.md) and [docs/shield-log.md](docs/shield-log.md).
 
 - **caribu, continuous energy:** U-235 fission rate density 5.039e8 ± 0.38% /cm³-s (OpenMC
   0.16.0, ENDF/B-VIII.1, 10⁷ histories). The same geometry in MCNP 6.3.0 with ENDF/B-VIII.0 and
@@ -290,8 +302,19 @@ The full record of what was run on caribu, what was tried and why, is in
 - **Design loop in the package** (`adjutant/design.py`): the loop moved out of
   `problems/caribu/design.py`, which now only defines the caribu problem, so other problems can
   share it. Short reruns reproduce the earlier caribu runs (r-z, r-z at 50 kg, 3D).
-- **Next:** a second test problem; make the constrained designs buildable; rebuild from
-  ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
+- **Per-problem candidate lists** (`adjutant/materials.py`, each problem's `library.py`): six
+  shielding materials added under their PNNL numbers (B4C 42, Pb 189, SS304 331, TiH2 364, W
+  369, ZrH2 409) and Li-6 polyethylene (1001). Caribu's newer list (14: no air, absorbers or
+  Zircaloy; adds Pb, TiH2, W, ZrH2) gives the same design, x29.17 in OpenMC against x29.03
+  (`rz-reflector`; [docs/caribu-log.md](docs/caribu-log.md), section 5.5).
+- **Second test problem, shield** (`problems/shield`): minimize the neutron dose behind a 30 cm
+  water shield. Fast-fine groups (78) and 48x96 quadrature put Sn 2.6% below OpenMC on the
+  start. With caribu's candidates the loop cut the dose to x0.292 in OpenMC (copper core,
+  polyethylene); with the shielding list, to x0.0652 (2.914e4 +/- 3.9% pSv/s, Sn +0.6%): a
+  tungsten core in a TiH2 body, 144 kg, 26 iterations in 70 minutes. Neutrons only: capture
+  gammas are not yet in the dose. See [docs/shield-log.md](docs/shield-log.md).
+- **Next:** gammas in the shield's dose (a coupled library); make the constrained designs
+  buildable; rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
 

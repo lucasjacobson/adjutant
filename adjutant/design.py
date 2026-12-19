@@ -1,5 +1,5 @@
 """δR-guided design loop: change the material in cells of an Sn mesh, a fraction at a time, to
-raise a response.
+raise a response (or, with --minimize, lower it).
 
 Each cell holds a mixture of the candidate materials (volume fractions; at the start, its base
 material). The loop keeps an accepted design, its response R and its δR map, and a proposed
@@ -34,6 +34,12 @@ df x δR - Σ λ x (mass change), the smallest λ that meets each limit is found
 moves that would still break a limit are skipped. So near a limit the loop trades mass: it may
 take a little response out of a cell far from the target to free mass for one close to it.
 
+Minimizing (--minimize, e.g. a dose behind a shield): the loop works on -δR, and a step's gain
+is measured on the log of the response, ln(R_base / R), so that a shield can cut R by a large
+factor in one step; to first order that is -ΣδR / R_base, the predicted gain. Raising keeps the
+relative change, (R - R_base) / R_base. Either way gains are fractions of R and every option
+reads the same.
+
 Candidates and their cross sections come from an OpenMC-format multigroup library
 (``read_library``); mixtures are mixed linearly in macroscopic cross sections (no change of
 self-shielding) and written to a library per iteration for the solver.
@@ -52,6 +58,7 @@ rejected step costs only a forward solve.
 
 import argparse
 import json
+import math
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -108,6 +115,7 @@ class Settings:
     mass_of: list = field(default_factory=list)  # [(id, kg)]
     exclude: list = field(default_factory=list)
     keep_out: list = field(default_factory=list)  # boxes, two numbers per axis in centres
+    minimize: bool = False
 
     @classmethod
     def from_args(cls, args):
@@ -119,6 +127,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     """The loop's options, for a problem's command line."""
     d = Settings()
     ap.add_argument("--iterations", type=int, default=d.iterations)
+    ap.add_argument("--minimize", action="store_true", help="lower the response instead")
     ap.add_argument("--step", type=float, default=d.step, help="first predicted gain per step, x R")
     ap.add_argument(
         "--tau", type=float, default=d.tau, help="first trust region: max optical change"
@@ -350,6 +359,8 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
     pure, order = read_library(problem.library, problem.groups)
     candidates = sorted(pure)
     problem.candidates = candidates
+    # The order of the fractions' last axis, for plots and checks made after the library changes.
+    (out / "candidates.json").write_text(json.dumps(candidates))
     fixed = problem.fixed.copy()
     keep = np.zeros_like(fixed)
     for box in s.keep_out:
@@ -442,17 +453,20 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         if r_base is None:
             accepted = True
         else:
-            actual = r - r_base
-            ratio = actual / predicted if predicted > 0 else 0.0
+            if s.minimize:
+                actual = math.log(r_base / r) if r > 0 else math.inf
+            else:
+                actual = (r - r_base) / r_base
+            ratio = actual / (predicted / r_base) if predicted > 0 else 0.0
             accepted = actual > 0 and ratio >= s.accept
             entry.update(
-                actual_gain=actual / r_base,
+                actual_gain=actual,
                 predicted_gain=predicted / r_base,
                 ratio=ratio,
                 base_iteration=base_it,
             )
             print(
-                f"  gain {actual / r_base:+.2%} actual, {predicted / r_base:+.2%} predicted "
+                f"  gain {actual:+.2%} actual, {predicted / r_base:+.2%} predicted "
                 f"(ratio {ratio:.2f}): {'accepted' if accepted else 'rejected'}",
                 flush=True,
             )
@@ -475,6 +489,8 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
             xs = dict(xs_pure)
             xs.update({i: (x["total"], x["scatter"].transpose(0, 2, 1)) for i, x in mixed.items()})
             dmap = problem.dr_map(ids, xs)
+            if s.minimize:
+                dmap = -dmap  # gains are reductions
             print(f"  δR map {time.time() - t0:.0f} s", flush=True)
             # Right after a rejection the trust region has just found where first
             # order breaks down, so a small prediction is not a reason to widen it.
@@ -517,10 +533,10 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
             print(f"{converged}: converged", flush=True)
             break
     good = [h for h in history if not h.get("rejected")]
-    best_entry = max(good, key=lambda h: h["response"])
+    best_entry = (min if s.minimize else max)(good, key=lambda h: h["response"])
     print(
         f"best: iteration {best_entry['iteration']}, R = {best_entry['response']:.5e} "
-        f"(x{best_entry['response'] / history[0]['response']:.2f} on the start), "
+        f"(x{best_entry['response'] / history[0]['response']:.3g} on the start), "
         f"{len(history)} iterations ({len(history) - len(good)} rejected), "
         f"{history[-1]['elapsed'] / 60:.0f} min",
         flush=True,

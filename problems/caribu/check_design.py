@@ -241,7 +241,12 @@ def main():
             frac = np.load(out / f"iter-{it:02d}-frac.npy")
             from design import LIBRARY, read_library
 
-            candidates = sorted(read_library(LIBRARY, len(p["source_rate"]))[0])
+            saved = out / "candidates.json"
+            candidates = (
+                json.loads(saved.read_text())
+                if saved.exists()
+                else sorted(read_library(LIBRARY, len(p["source_rate"]))[0])
+            )
             if args.geometry == "rz":
                 mesh = np.load(RUNS / "sn" / "rz" / "mesh-r1.npz")
                 model = ring_model(mesh, frac, candidates, args.particles, args.batches)

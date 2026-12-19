@@ -97,6 +97,12 @@ def main():
     ap.add_argument("--prep", default="prep-c2")
     ap.add_argument("--ranks", type=int, default=12)
     ap.add_argument("--flux-dir", type=Path, default=Path.home() / "adjutant-scratch/design")
+    ap.add_argument(
+        "--library",
+        type=Path,
+        default=LIBRARY,
+        help="multigroup library; its materials are the candidates (library.py)",
+    )
     add_arguments(ap)
     args = ap.parse_args()
 
@@ -137,10 +143,10 @@ def main():
         sens = dr.sensitivities(fwd, adj, args.ranks, p["x"], p["y"], p["z"])
         return dr.substitution_map(sens, ids, xs, cands)  # [candidate, ix, iy, iz]
 
-    candidates = sorted(read_library(LIBRARY, len(p["source_rate"]))[0])
+    candidates = sorted(read_library(args.library, len(p["source_rate"]))[0])
     problem = Problem(
         start_ids=p["ids"],
-        library=LIBRARY,
+        library=args.library,
         groups=len(p["source_rate"]),
         fixed=fixed,
         chord=chord,

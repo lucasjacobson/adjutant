@@ -53,7 +53,12 @@ NAMES = {
     391: "D2O",
     392: "H2O",
     406: "Zircaloy",
+    189: "Pb",
+    364: "TiH2",
+    369: "W",
+    409: "ZrH2",
 }
+PADVANTG = [0, 4, 13, 25, 27, 41, 69, 109, 112, 144, 172, 274, 275, 391, 392, 406]
 # Fixed categorical slots (validated default palette), assigned by material, not by rank.
 SLOTS = {
     392: "#257de0",  # H2O, blue
@@ -214,7 +219,9 @@ def main():
     rejected = [h["iteration"] for h in history if h.get("rejected")]
     last = acc[-1]
     fracs = {i: np.load(run / f"iter-{i:02d}-frac.npy") for i in acc}
-    candidates = sorted(NAMES)
+    # The run's candidate order; runs made before it was saved all used PADVANTG's list.
+    saved = run / "candidates.json"
+    candidates = json.loads(saved.read_text()) if saved.exists() else PADVANTG
     assert fracs[0].shape[-1] == len(candidates)
     if rz:
         ring = np.pi * np.diff(p["r"] ** 2)
@@ -271,10 +278,16 @@ def main():
     plt.close(fig)
 
     # 2. Blended material map per iteration, both mid-planes.
+    # Materials without a slot share one grey, so the legend names them together.
     legend = [
-        Patch(fc=SLOTS.get(candidates[c], OTHER), ec="none", label=NAMES[candidates[c]])
+        Patch(fc=SLOTS[candidates[c]], ec="none", label=NAMES[candidates[c]])
         for c in used
-    ] + [Patch(fc="white", ec="#cccccc", label="void")]
+        if candidates[c] in SLOTS
+    ]
+    grey = [NAMES[candidates[c]] for c in used if candidates[c] not in SLOTS]
+    if grey:
+        legend.append(Patch(fc=OTHER, ec="none", label=", ".join(grey)))
+    legend.append(Patch(fc="white", ec="#cccccc", label="void"))
     for plane in planes:
         n = len(its)
         cols = 2 if n == 4 else min(n, 3)
