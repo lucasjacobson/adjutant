@@ -370,6 +370,10 @@ def main():
         metavar=("ID", "RADIUS"),
         help="and a core of ID out to RADIUS cm between the cap and the tally",
     )
+    p.add_argument("--trial-cores", action="store_true", help="add the fixed cores to the trials")
+    p.add_argument(
+        "--no-screen", dest="screen", action="store_false", help="solve every trial in full"
+    )
     add_arguments(p)
     p = add("check")
     p.add_argument("--name", default="loop")

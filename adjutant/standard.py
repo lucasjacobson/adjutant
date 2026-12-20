@@ -554,7 +554,7 @@ def ring_check(spec, source, frac, candidates, particles, batches, run_dir, wind
 # --- Running solves from Python (the design loop, CADIS) ---
 
 
-def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log) -> float:
+def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log, quiet=False) -> float:
     """scripts/standard.py sn under mpiexec, fluxes saved in ``flux_dir``; returns its estimate.
     ``ids_file`` and ``lib_file`` may be None for the start design and library."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "standard.py"
@@ -573,7 +573,8 @@ def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log) -> floa
     if proc.returncode != 0 or not m:
         raise RuntimeError(f"{mode} solve failed; see {log}")
     value = float(m.group(1))
-    print(f"  {mode}: R = {value:.5e} ({time.time() - t0:.0f} s)", flush=True)
+    if not quiet:
+        print(f"  {mode}: R = {value:.5e} ({time.time() - t0:.0f} s)", flush=True)
     return value
 
 
@@ -616,7 +617,70 @@ def start_design(spec, r, x, ids, fixed, fill=None, core=None):
     return ids
 
 
-TRIAL_RADII = (5.0, 10.0)  # cm: cores between the cap and the tally for --escapes
+TRIAL_RADII = (5.0, 10.0)  # cm: cores between the cap and the tally (--trial-cores)
+# Trial bands, as fractions of the free volume: the contributon finely, flux and importance
+# (near the source and near the tally) more coarsely.
+BAND_FRACTIONS = {
+    "contributon": (0.01, 0.03, 0.1, 0.3),
+    "flux": (0.02, 0.1),
+    "importance": (0.02, 0.1),
+}
+SCREEN_WORKERS, SCREEN_RANKS = 6, 4  # coarse solves at once, and ranks each
+COARSE = {"cell": 4.0, "groups": "SCALE-44", "polar": 8, "azimuthal": 16}  # screening model
+
+
+def coarse_spec(spec: Spec, source: str) -> Spec:
+    """The problem on the coarse screening model (COARSE), in runs/coarse/, with its source and
+    library built on first use. A solve takes about 5 s; it ranks large moves like the full
+    model (Spearman 0.92-0.93 on the D-T shield's trials) but not their size."""
+    d = spec.runs / "coarse"
+    d.mkdir(parents=True, exist_ok=True)
+    layout = replace(spec.layout, cell=COARSE["cell"])
+    lines = [
+        "# Coarse screening model of the problem one directory up (adjutant.standard.COARSE).",
+        f'objective = "{spec.objective}"',
+        f'response = "{spec.response}"',
+        f'source = "{source}"',
+        f"candidates = {list(spec.candidates)}",
+        f'groups = "{COARSE["groups"]}"',
+        f"polar = {COARSE['polar']}",
+        f"azimuthal = {COARSE['azimuthal']}",
+        "",
+        "[layout]",
+        *(f"{f.name} = {getattr(layout, f.name)}" for f in fields(Layout)),
+    ]
+    text = "\n".join(lines) + "\n"
+    toml = d / "problem.toml"
+    if not toml.exists() or toml.read_text() != text:
+        toml.write_text(text)
+    coarse = load(d)
+    make_source(coarse, source)  # once: it returns at once if built
+    if not coarse.library.exists():
+        build_library(coarse)
+    return coarse
+
+
+def band_regions(fine_r, fine_x, free, fwd, adj) -> dict[str, np.ndarray]:
+    """Trial regions from a design's solves: the free cells with the highest forward flux, the
+    highest adjoint flux (importance) and the highest contributon (their product, summed over
+    groups), each taking the top BAND_FRACTIONS of the free volume. fwd, adj: [ir, ix, g]."""
+    vol = np.pi * np.diff(fine_r**2)[:, None] * np.diff(fine_x)[None, :]
+    fields_ = {
+        "flux": fwd.sum(axis=-1),
+        "importance": adj.sum(axis=-1),
+        "contributon": (fwd * adj).sum(axis=-1),
+    }
+    out = {}
+    for name, v in fields_.items():
+        order = np.argsort(-np.where(free, v, -np.inf), axis=None)
+        cum = np.cumsum(vol.ravel()[order])
+        total = vol[free].sum()
+        for frac in BAND_FRACTIONS[name]:
+            n = int(np.searchsorted(cum, frac * total)) + 1
+            mask = np.zeros(vol.size, dtype=bool)
+            mask[order[:n]] = True
+            out[f"{name}{round(frac * 100)}"] = (mask.reshape(vol.shape) & free)[..., None]
+    return out
 
 
 def trial_regions(layout: Layout, r, x) -> dict[str, np.ndarray]:
@@ -630,7 +694,7 @@ def trial_regions(layout: Layout, r, x) -> dict[str, np.ndarray]:
 def design(spec: Spec, source: str, args) -> None:
     """adjutant.design.run on the layout: free cells are the design region."""
     from adjutant import dr_rz
-    from adjutant.design import Problem, Settings, read_library, run
+    from adjutant.design import Problem, Settings, materials, read_library, run
 
     r, x, ids, fixed = mesh(spec.layout)
     ids = start_design(spec, r, x, ids, fixed, args.start, args.start_core)
@@ -653,6 +717,73 @@ def design(spec: Spec, source: str, args) -> None:
         sens = dr_rz.sensitivities(fwd, adj, args.ranks, r, x)
         return dr_rz.substitution_map(sens, ids_[..., 0], xs, problem.candidates)[..., None]
 
+    def regions():
+        from adjutant import cadis
+
+        fwd_phi = cadis.adjoint_scalar(fwd, args.ranks, r, x)
+        adj_phi = cadis.adjoint_scalar(adj, args.ranks, r, x)
+        out_r = band_regions(r, x, ~fixed, fwd_phi, adj_phi)
+        if getattr(args, "trial_cores", False):
+            out_r.update(trial_regions(spec.layout, r, x))
+        return out_r
+
+    coarse_state = {}
+
+    def screen(frac, tag, worker=0, ranks=None):
+        """The fractional design on the coarse model: its response."""
+        if not coarse_state:
+            c = coarse_spec(spec, source)
+            cr, cx, _, _ = mesh(c.layout)
+            c_groups = len(np.load(c.response_file)["response"])
+            c_pure, c_order = read_library(c.library, c_groups)
+            if sorted(c_pure) != problem.candidates:
+                raise ValueError("the coarse library's materials differ from the full one's")
+            import h5py
+
+            with h5py.File(c.library, "r") as f:
+                c_edges = f.attrs["group structure"][()]
+            coarse_state.update(spec=c, r=cr, x=cx, pure=c_pure, order=c_order, edges=c_edges)
+        cs = coarse_state
+        fc = rz.remap(frac[:, :, 0, :], r, x, cs["r"], cs["x"])[:, :, None, :]
+        ids_c, mixed_c = materials(fc, problem.candidates, cs["pure"], args.quantum)
+        used = {
+            f"m{i}": cs["pure"][i] for i in np.unique(ids_c) if i in cs["pure"] and i != sn.VOID
+        }
+        used.update({f"m{i}": xm for i, xm in mixed_c.items()})
+        work = out / "screen"
+        work.mkdir(exist_ok=True)
+        ids_file, lib_file = work / f"ids-{worker}.npy", work / f"lib-{worker}.h5"
+        np.save(ids_file, ids_c)
+        xslib.write_openmc(lib_file, used, cs["edges"], cs["order"])
+        return run_sn(
+            cs["spec"],
+            source,
+            "forward",
+            ids_file,
+            lib_file,
+            flux_dir / f"screen-{worker}",
+            ranks or args.ranks,
+            work / f"{tag}.log",
+            quiet=True,
+        )
+
+    def screen_many(jobs):
+        """screen for many designs, SCREEN_WORKERS at a time on SCREEN_RANKS ranks each."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        screen(*jobs[0])  # builds the coarse model once, before the workers start
+        slots = list(range(SCREEN_WORKERS))
+
+        def one(job):
+            w = slots.pop()
+            try:
+                return screen(job[0], job[1], worker=w, ranks=SCREEN_RANKS)
+            finally:
+                slots.append(w)
+
+        with ThreadPoolExecutor(SCREEN_WORKERS) as pool:
+            return list(pool.map(one, jobs))
+
     in_library = sorted(read_library(spec.library, groups)[0])
     s = Settings.from_args(args)
     s.minimize = spec.minimize
@@ -671,7 +802,9 @@ def design(spec: Spec, source: str, args) -> None:
         density={c: compendium.material(c).density for c in in_library if c != sn.VOID},
         solve=solve,
         dr_map=dr_map,
-        trial_regions=trial_regions(spec.layout, r, x),
+        trial_regions=regions,
+        screen=screen if getattr(args, "screen", True) else None,
+        screen_many=screen_many if getattr(args, "screen", True) else None,
     )
     (out / "problem.json").write_text(
         json.dumps({"problem": spec.name, "source": source, "objective": spec.objective}, indent=1)

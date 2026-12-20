@@ -326,3 +326,19 @@ def ring_model(r, x, frac, candidates, tally_mask, quantum: float = 0.05):
     model = openmc.Model(geometry=openmc.Geometry(openmc.Universe(cells=rings)))
     model.materials = openmc.Materials([m for m in made if m is not None])
     return model, tally_cells
+
+
+def remap(values: np.ndarray, r0, x0, r1, x1) -> np.ndarray:
+    """Cell values [ir, ix, ...] on the r-z mesh (r0, x0) moved to the mesh (r1, x1), each new
+    cell taking the volume-weighted mean of the old cells it overlaps (for volume fractions,
+    the fractions of the new cell). Both meshes must cover the same box."""
+
+    def overlap(a, b, radial):
+        lo = np.maximum(a[:-1, None], b[None, :-1])
+        hi = np.maximum(np.minimum(a[1:, None], b[None, 1:]), lo)
+        return hi**2 - lo**2 if radial else hi - lo
+
+    wr, wx = overlap(np.asarray(r0), np.asarray(r1), True), overlap(np.asarray(x0), x1, False)
+    v1 = np.diff(np.asarray(r1) ** 2)[:, None] * np.diff(x1)[None, :]
+    out = np.einsum("ia,jb,ij...->ab...", wr, wx, values)
+    return out / v1.reshape(v1.shape + (1,) * (values.ndim - 2))

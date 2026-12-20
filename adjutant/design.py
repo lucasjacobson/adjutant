@@ -29,7 +29,8 @@ it is better, such as a dense core that first scatters more neutrons toward the 
 loop would stop, it tries large moves instead: each of the problem's trial regions filled
 whole with each candidate (one forward solve each, logged in trials.json). If the best beats
 the current design by more than --stop-gain, the loop restarts from it with the starting trust
-region; otherwise it stops. At most N such phases.
+region; otherwise it stops. At most N such phases. With a screen (Problem.screen, a cheap model)
+every trial is ranked by it and only the best --screen-top get a full solve.
 
 Constraints (all optional):
 - --max-mass KG: the mass of everything in the free cells stays at or below KG. Must be at least
@@ -102,8 +103,16 @@ class Problem:
     # adjoint; xs maps every material id in ids to (total [G], scatter [ℓ][to][from]).
     dr_map: Callable[[np.ndarray, dict], np.ndarray]
     candidates: list[int] = field(default_factory=list)  # filled by run from the library
-    # name -> bool mask of cells (shape of fixed) that a trial move fills with one candidate
-    trial_regions: dict = field(default_factory=dict)
+    # name -> bool mask of cells (shape of fixed) that a trial move fills with one candidate; or
+    # a callable returning that dict, called when trials are made (after the design's forward
+    # and adjoint solves, whose saved fluxes it may read)
+    trial_regions: dict | Callable[[], dict] = field(default_factory=dict)
+    # screen(frac, tag) -> a cheap estimate of the response of a fractional design, used to rank
+    # trial moves; only the best --screen-top get a full solve. None: every trial is solved.
+    screen: Callable[[np.ndarray, str], float] | None = None
+    # screen_many([(frac, tag), ...]) -> responses: the same for many designs at once (in
+    # parallel); used instead of screen when given
+    screen_many: Callable[[list], list] | None = None
 
 
 PROBE_WINDOW = 5  # iterations back that a rejection counts as having tested the trust region
@@ -125,6 +134,7 @@ class Settings:
     stop_gain: float = 0.01
     stop_after: int = 2
     escapes: int = 0  # trial phases allowed when the loop would stop
+    screen_top: int = 5  # trials confirmed with a full solve after screening
     iterations: int = 60
     max_mass: float | None = None
     mass_of: list = field(default_factory=list)  # [(id, kg)]
@@ -162,6 +172,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
         type=int,
         default=d.escapes,
         help="when converged, try filling each trial region with each candidate, up to N times",
+    )
+    ap.add_argument(
+        "--screen-top", type=int, default=d.screen_top, help="screened trials given a full solve"
     )
     ap.add_argument(
         "--min-gain", type=float, default=d.min_gain, help="stop when a step predicts less, x R"
@@ -458,12 +471,14 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
 
     def trial_phase(it):
         """Fill each trial region with each candidate; returns (response, frac, name) of the
-        best, or None."""
+        best fully solved trial, or None."""
         trials_file = out / "trials.json"
         log_all = json.loads(trials_file.read_text()) if trials_file.exists() else []
         better = (lambda a, b: a < b) if s.minimize else (lambda a, b: a > b)
-        best = None
-        for name, mask in problem.trial_regions.items():
+        regions = problem.trial_regions
+        regions = regions() if callable(regions) else regions
+        trials, seen = [], set()
+        for name, mask in regions.items():
             cells = mask & ~fixed
             for k, c in enumerate(candidates):
                 if c in s.exclude:
@@ -471,24 +486,91 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                 f = base.copy()
                 f[cells] = 0.0
                 f[cells, k] = 1.0
-                if np.allclose(f, base):
+                key = f.round(6).tobytes()
+                if np.allclose(f, base) or key in seen:
                     continue
                 if ctx["limits"] and np.any(masses(f, ctx) > ctx["caps"] * (1 + 1e-9)):
                     continue
-                tag = f"trial-{it:02d}-{name}-m{c}"
-                t_ids, t_mixed = materials(f, candidates, pure, s.quantum)
-                t_used = {f"m{i}": pure[i] for i in np.unique(t_ids) if i in pure and i != sn.VOID}
-                t_used.update({f"m{i}": x for i, x in t_mixed.items()})
-                np.save(out / f"{tag}.npy", t_ids)
-                xslib.write_openmc(out / f"{tag}.h5", t_used, edges, order)
-                rt = problem.solve(
-                    "forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log"
+                seen.add(key)
+                trials.append({"region": name, "fill": c, "frac": f})
+        # Swaps: every free cell's fraction of a material the design uses goes to another
+        # candidate (all Li-PE -> W, say): large moves shaped by what the loop has found.
+        free_cells = ~fixed[..., 0]
+        used_k = [
+            k
+            for k in range(len(candidates))
+            if candidates[k] != sn.VOID and base[..., 0, :][free_cells][:, k].sum() > 0.5
+        ]
+        for a in used_k:
+            for k, c in enumerate(candidates):
+                if c in s.exclude or k == a:
+                    continue
+                f = base.copy()
+                f[~fixed, k] += f[~fixed, a]
+                f[~fixed, a] = 0.0
+                key = f.round(6).tobytes()
+                if key in seen:
+                    continue
+                if ctx["limits"] and np.any(masses(f, ctx) > ctx["caps"] * (1 + 1e-9)):
+                    continue
+                seen.add(key)
+                trials.append({"region": f"swap-m{candidates[a]}", "fill": c, "frac": f})
+        print(
+            f"  {len(trials)} trials ({len(regions)} regions, swaps of {len(used_k)})", flush=True
+        )
+        if (problem.screen or problem.screen_many) and len(trials) > s.screen_top:
+            t0 = time.time()
+            jobs = [(base, f"screen-{it:02d}-base")] + [
+                (t["frac"], f"screen-{it:02d}-{t['region']}-m{t['fill']}") for t in trials
+            ]
+            if problem.screen_many is not None:
+                values = problem.screen_many(jobs)
+            else:
+                values = [problem.screen(f, tag) for f, tag in jobs]
+            r_screen = values[0]
+            for t, v in zip(trials, values[1:], strict=True):
+                t["screen"] = v
+                t["screen_ratio"] = v / r_screen
+            trials.sort(key=lambda t: t["screen_ratio"], reverse=not s.minimize)
+            print(
+                f"  screened in {time.time() - t0:.0f} s; best: "
+                + ", ".join(
+                    f"{t['region']} <- m{t['fill']} {t['screen_ratio']:.3f}x"
+                    for t in trials[: s.screen_top]
+                ),
+                flush=True,
+            )
+            for t in trials[s.screen_top :]:
+                log_all.append(
+                    {
+                        "after_iteration": it,
+                        "region": t["region"],
+                        "fill": t["fill"],
+                        "screen_ratio": t["screen_ratio"],
+                    }
                 )
-                print(f"  trial {name} <- m{c}: R = {rt:.5e} ({rt / r_base:.3f} x)", flush=True)
-                log_all.append({"after_iteration": it, "region": name, "fill": c, "response": rt})
-                trials_file.write_text(json.dumps(log_all, indent=1))
-                if best is None or better(rt, best[0]):
-                    best = (rt, f, f"{name} <- m{c}")
+            trials = trials[: s.screen_top]
+        best = None
+        for t in trials:
+            name, c, f = t["region"], t["fill"], t["frac"]
+            tag = f"trial-{it:02d}-{name}-m{c}"
+            t_ids, t_mixed = materials(f, candidates, pure, s.quantum)
+            t_used = {f"m{i}": pure[i] for i in np.unique(t_ids) if i in pure and i != sn.VOID}
+            t_used.update({f"m{i}": x for i, x in t_mixed.items()})
+            np.save(out / f"{tag}.npy", t_ids)
+            xslib.write_openmc(out / f"{tag}.h5", t_used, edges, order)
+            rt = problem.solve("forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log")
+            print(f"  trial {name} <- m{c}: R = {rt:.5e} ({rt / r_base:.3f} x)", flush=True)
+            entry_t = {"after_iteration": it, "region": name, "fill": c, "response": rt}
+            if "screen_ratio" in t:
+                entry_t["screen_ratio"] = t["screen_ratio"]
+            log_all.append(entry_t)
+            trials_file.write_text(json.dumps(log_all, indent=1))
+            if best is None or better(rt, best[0]):
+                best = (rt, f, f"{name} <- m{c}")
+        trials_file.write_text(json.dumps(log_all, indent=1))
+        if regions:
+            np.savez(out / f"regions-{it:02d}.npz", **{k: v for k, v in regions.items()})
         return best
 
     for it in range(start, start + s.iterations):
