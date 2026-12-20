@@ -120,6 +120,8 @@ class Spec:
     layout: Layout
     groups: str = "fast-fine"  # neutron groups (group_edges)
     start: int = compendium.WATER
+    polar: int = 32  # Sn directions (product quadrature)
+    azimuthal: int = 64
 
     @property
     def minimize(self) -> bool:
@@ -169,6 +171,8 @@ def load(problem: str | Path) -> Spec:
         candidates=tuple(cfg["candidates"]),
         layout=replace(Layout(), **cfg.get("layout", {})),
         groups=cfg.get("groups", "fast-fine"),
+        polar=cfg.get("polar", 32),
+        azimuthal=cfg.get("azimuthal", 64),
     )
     if spec.objective not in ("maximize", "minimize"):
         raise ValueError(f"objective must be maximize or minimize, not {spec.objective}")
@@ -399,8 +403,8 @@ def sn_solve(spec, source, mode, ids=None, library=None, save_fluxes=None, **kw)
     if MPI.COMM_WORLD.rank == 0:
         source_density(spec, source)  # computed once, then read from the cache by every rank
     MPI.COMM_WORLD.Barrier()
-    kw.setdefault("polar", 32)
-    kw.setdefault("azimuthal", 64)
+    kw["polar"] = kw.get("polar") or spec.polar
+    kw["azimuthal"] = kw.get("azimuthal") or spec.azimuthal
     kw.setdefault("order", ORDER)
     return rz.solve(
         mode,
@@ -594,12 +598,42 @@ def cadis_windows(spec, source, work: Path, ids_file=None, lib_file=None, ranks:
 # --- Design loop ---
 
 
+def start_design(spec, r, x, ids, fixed, fill=None, core=None):
+    """The start material map: water in the design region, or ``fill`` (a candidate id) there;
+    ``core`` = (id, radius) also fills the cells between the cap and the tally (centre r below
+    radius) with that candidate."""
+    ids = ids.copy()
+    for c in [fill, core[0] if core else None]:
+        if c is not None and c not in spec.candidates and c != sn.VOID:
+            raise ValueError(f"start material {c} is not a candidate of {spec.name}")
+    if fill is not None:
+        ids[~fixed] = fill
+    if core:
+        cid, radius = int(core[0]), float(core[1])
+        rc, xc = np.meshgrid(sn.cell_centres(r), sn.cell_centres(x), indexing="ij")
+        L = spec.layout
+        ids[~fixed & (rc < radius) & (xc > L.wall) & (xc < L.distance)] = cid
+    return ids
+
+
+TRIAL_RADII = (5.0, 10.0)  # cm: cores between the cap and the tally for --escapes
+
+
+def trial_regions(layout: Layout, r, x) -> dict[str, np.ndarray]:
+    """The regions a trial move fills whole (adjutant.design --escapes): cores about the axis
+    from the cap to the tally, the tally's radius and twice it. Masks [ir, ix, 1]."""
+    rc, xc = np.meshgrid(sn.cell_centres(r), sn.cell_centres(x), indexing="ij")
+    between = (xc > layout.wall) & (xc < layout.distance)
+    return {f"core{radius:g}": ((rc < radius) & between)[..., None] for radius in TRIAL_RADII}
+
+
 def design(spec: Spec, source: str, args) -> None:
     """adjutant.design.run on the layout: free cells are the design region."""
     from adjutant import dr_rz
     from adjutant.design import Problem, Settings, read_library, run
 
     r, x, ids, fixed = mesh(spec.layout)
+    ids = start_design(spec, r, x, ids, fixed, args.start, args.start_core)
     d_r, d_x = np.diff(r), np.diff(x)
     chord = (2 / (1 / d_r[:, None] + 1 / d_x[None, :]))[..., None]
     vol = (np.pi * np.diff(r**2)[:, None] * d_x[None, :])[..., None]
@@ -637,6 +671,7 @@ def design(spec: Spec, source: str, args) -> None:
         density={c: compendium.material(c).density for c in in_library if c != sn.VOID},
         solve=solve,
         dr_map=dr_map,
+        trial_regions=trial_regions(spec.layout, r, x),
     )
     (out / "problem.json").write_text(
         json.dumps({"problem": spec.name, "source": source, "objective": spec.objective}, indent=1)

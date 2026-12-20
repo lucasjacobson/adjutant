@@ -103,7 +103,8 @@ def cmd_sn(spec, source, args):
         if not args.ids:
             np.savez(out / f"{args.mode}.npz", **{k: v for k, v in res.items() if k != "balance"})
         print(
-            f"\n{args.mode} ({source}): {args.polar}x{args.azimuthal}, P{args.order}, "
+            f"\n{args.mode} ({source}): {args.polar or spec.polar}x"
+            f"{args.azimuthal or spec.azimuthal}, P{args.order}, "
             f"{res['groupsets']} groupsets, {MPI.COMM_WORLD.size} ranks: "
             f"setup {res['t_setup']:.1f} s, solve {res['t_solve']:.1f} s"
         )
@@ -348,8 +349,8 @@ def main():
     p.add_argument("--ranks", type=int, default=12, help="for the adjoint solve")
     p = add("sn")
     p.add_argument("mode", choices=["forward", "adjoint"])
-    p.add_argument("--polar", type=int, default=32)
-    p.add_argument("--azimuthal", type=int, default=64)
+    p.add_argument("--polar", type=int, help="default: the problem's (32)")
+    p.add_argument("--azimuthal", type=int, help="default: the problem's (64)")
     p.add_argument("--order", type=int, default=std.ORDER)
     p.add_argument("--tol", type=float, default=1e-6)
     p.add_argument("--ids", type=Path)
@@ -361,6 +362,14 @@ def main():
     p.add_argument("--name", default="loop")
     p.add_argument("--ranks", type=int, default=12)
     p.add_argument("--flux-dir", type=Path, default=Path.home() / "adjutant-scratch")
+    p.add_argument("--start", type=int, metavar="ID", help="fill the design region with ID")
+    p.add_argument(
+        "--start-core",
+        nargs=2,
+        type=float,
+        metavar=("ID", "RADIUS"),
+        help="and a core of ID out to RADIUS cm between the cap and the tally",
+    )
     add_arguments(p)
     p = add("check")
     p.add_argument("--name", default="loop")

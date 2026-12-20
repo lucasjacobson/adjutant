@@ -20,7 +20,16 @@ design made from them:
      order) give the next proposal.
 3. converged when a proposal predicts less than --min-gain x R even at --tau-max (tau is widened
    for this without a solve, except right after a rejection), or when --stop-after accepted steps
-   in a row each gained less than --stop-gain x R.
+   in a row each gained less than --stop-gain x R. Small gains stop the run only once the trust
+   region has been tested: below --tau-max with no rejection in the last few iterations, tau
+   and step grow instead and the loop goes on.
+
+Escaping a local optimum (--escapes N): small moves cannot cross a design that is worse before
+it is better, such as a dense core that first scatters more neutrons toward the tally. When the
+loop would stop, it tries large moves instead: each of the problem's trial regions filled
+whole with each candidate (one forward solve each, logged in trials.json). If the best beats
+the current design by more than --stop-gain, the loop restarts from it with the starting trust
+region; otherwise it stops. At most N such phases.
 
 Constraints (all optional):
 - --max-mass KG: the mass of everything in the free cells stays at or below KG. Must be at least
@@ -93,6 +102,11 @@ class Problem:
     # adjoint; xs maps every material id in ids to (total [G], scatter [ℓ][to][from]).
     dr_map: Callable[[np.ndarray, dict], np.ndarray]
     candidates: list[int] = field(default_factory=list)  # filled by run from the library
+    # name -> bool mask of cells (shape of fixed) that a trial move fills with one candidate
+    trial_regions: dict = field(default_factory=dict)
+
+
+PROBE_WINDOW = 5  # iterations back that a rejection counts as having tested the trust region
 
 
 @dataclass
@@ -110,6 +124,7 @@ class Settings:
     min_gain: float = 0.005
     stop_gain: float = 0.01
     stop_after: int = 2
+    escapes: int = 0  # trial phases allowed when the loop would stop
     iterations: int = 60
     max_mass: float | None = None
     mass_of: list = field(default_factory=list)  # [(id, kg)]
@@ -142,6 +157,12 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--tau-max", type=float, default=d.tau_max)
     ap.add_argument("--quantum", type=float, default=d.quantum, help="volume fraction resolution")
     ap.add_argument("--max-cells", type=int, default=d.max_cells)
+    ap.add_argument(
+        "--escapes",
+        type=int,
+        default=d.escapes,
+        help="when converged, try filling each trial region with each candidate, up to N times",
+    )
     ap.add_argument(
         "--min-gain", type=float, default=d.min_gain, help="stop when a step predicts less, x R"
     )
@@ -418,17 +439,57 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
     start = len(history)
     if start:
         st = np.load(state_file)
-        base = np.load(out / f"iter-{int(st['base_iteration']):02d}-frac.npy")
-        frac = np.load(out / f"iter-{start:02d}-frac.npy")
-        dmap = st["dmap"]
-        r_base, predicted = float(st["r_base"]), float(st["predicted"])
-        tau, step = float(st["tau"]), float(st["step"])
         base_it = int(st["base_iteration"])
+        frac = np.load(out / f"iter-{start:02d}-frac.npy")
+        r_base, predicted = float(st["r_base"]), float(st["predicted"])
+        if base_it < 0 or math.isnan(r_base):  # restarting from a trial move
+            base, dmap, r_base, base_it = None, None, None, -1
+        else:
+            base = np.load(out / f"iter-{base_it:02d}-frac.npy")
+            dmap = st["dmap"]
+        tau, step = float(st["tau"]), float(st["step"])
+        escapes = int(st["escapes"]) if "escapes" in st else 0
         elapsed = history[-1]["elapsed"]
     else:
         frac = start_frac
         base, dmap, r_base, predicted, base_it = None, None, None, 0.0, -1
         tau, step, elapsed = s.tau, s.step, 0.0
+        escapes = 0
+
+    def trial_phase(it):
+        """Fill each trial region with each candidate; returns (response, frac, name) of the
+        best, or None."""
+        trials_file = out / "trials.json"
+        log_all = json.loads(trials_file.read_text()) if trials_file.exists() else []
+        better = (lambda a, b: a < b) if s.minimize else (lambda a, b: a > b)
+        best = None
+        for name, mask in problem.trial_regions.items():
+            cells = mask & ~fixed
+            for k, c in enumerate(candidates):
+                if c in s.exclude:
+                    continue
+                f = base.copy()
+                f[cells] = 0.0
+                f[cells, k] = 1.0
+                if np.allclose(f, base):
+                    continue
+                if ctx["limits"] and np.any(masses(f, ctx) > ctx["caps"] * (1 + 1e-9)):
+                    continue
+                tag = f"trial-{it:02d}-{name}-m{c}"
+                t_ids, t_mixed = materials(f, candidates, pure, s.quantum)
+                t_used = {f"m{i}": pure[i] for i in np.unique(t_ids) if i in pure and i != sn.VOID}
+                t_used.update({f"m{i}": x for i, x in t_mixed.items()})
+                np.save(out / f"{tag}.npy", t_ids)
+                xslib.write_openmc(out / f"{tag}.h5", t_used, edges, order)
+                rt = problem.solve(
+                    "forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log"
+                )
+                print(f"  trial {name} <- m{c}: R = {rt:.5e} ({rt / r_base:.3f} x)", flush=True)
+                log_all.append({"after_iteration": it, "region": name, "fill": c, "response": rt})
+                trials_file.write_text(json.dumps(log_all, indent=1))
+                if best is None or better(rt, best[0]):
+                    best = (rt, f, f"{name} <- m{c}")
+        return best
 
     for it in range(start, start + s.iterations):
         t_it = time.time()
@@ -512,19 +573,47 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                 if h.get("actual_gain", 1.0) >= s.stop_gain:
                     break
                 small += 1
-            if small >= s.stop_after:
+            # Small gains end the run only once larger moves have been tried: if the trust
+            # region is below its maximum and nothing was rejected lately (so it is small
+            # because it never grew, not because first order broke down), widen it and go on.
+            recent_reject = any(h.get("rejected") for h in history[-PROBE_WINDOW:])
+            if small >= s.stop_after and tau < s.tau_max and not recent_reject:
+                tau, step = min(tau * s.grow, s.tau_max), min(step * s.grow, s.step_max)
+                print(f"  small gains at a small trust region: tau to {tau:.3g}", flush=True)
+                t0 = time.time()
+                frac, moves, predicted = propose(base, dmap, ctx, tau, step * r, 1e-6 * r)
+                describe(moves, predicted, r, time.time() - t0)
+                entry["probe"] = True
+            elif small >= s.stop_after:
                 converged = f"{small} accepted steps in a row each gained under {s.stop_gain:.1%}"
+        if converged and escapes < s.escapes and problem.trial_regions:
+            escapes += 1
+            print(f"  {converged}; trial moves ({escapes}/{s.escapes})", flush=True)
+            best = trial_phase(it)
+            if best is not None:
+                rt, f_best, what = best
+                gain = math.log(r_base / rt) if s.minimize else (rt - r_base) / r_base
+                if gain > s.stop_gain:
+                    print(f"  best trial {what}: {gain:+.2%}; restarting from it", flush=True)
+                    frac, moves = f_best, []
+                    base, dmap, r_base, base_it, predicted = None, None, None, -1, 0.0
+                    tau, step = s.tau, s.step
+                    entry["escape"] = what
+                    converged = ""
+                else:
+                    converged += f"; best trial {what} gained {gain:+.2%}"
         elapsed += time.time() - t_it
         entry.update(moves=len(moves), next_tau=tau, next_step=step, elapsed=elapsed)
         np.save(out / f"iter-{it + 1:02d}-frac.npy", frac)
         np.savez(
             state_file,
-            dmap=dmap,
-            r_base=r_base,
+            dmap=dmap if dmap is not None else np.zeros(0),
+            r_base=r_base if r_base is not None else math.nan,
             predicted=predicted,
             tau=tau,
             step=step,
             base_iteration=base_it,
+            escapes=escapes,
         )
         history.append(entry)
         hist_file.write_text(json.dumps(history, indent=1))
