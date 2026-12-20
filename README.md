@@ -92,6 +92,13 @@ ruff check --fix . && ruff format .       # fix everything
     `candidates.json`.
   - `rz.py`: the OpenSn r-z forward and adjoint solve and the OpenMC ring model that the r-z
     problems share.
+  - `standard.py`: the standard layout every new problem shares (a void source tube with an
+    SS304 wall and cap, a beam-target D-D or D-T source on the cap's inner face, a void tally
+    20 cm away, water everywhere else as the start design), with its library, Sn solve, design
+    loop, OpenMC check and plots. `scripts/standard.py PROBLEM COMMAND` runs it.
+  - `gammalib.py`: gamma production (GROUPR MFD 16) and photon interaction (GAMINR) data in 24
+    groups, coupled to the neutron groups for a dose that includes capture gammas.
+  - `cadis.py`: CADIS weight windows for OpenMC from the Sn adjoint, as ADVANTG makes them.
   - `materials.py`: the material compendium, PNNL Compendium entries by their PNNL number, plus
     two made here (501, caribu's U-235; 1001, polyethylene with 7.5 wt% LiF, 95% Li-6).
     `candidates(ids)` gives a problem its candidate list.
@@ -131,6 +138,9 @@ ruff check --fix . && ruff format .       # fix everything
     --library openmc`, `dr_map.py --library problem`), with `check_mgxs.py` to load it in
     OpenSn, and `generic_mgxs.py` (Monte Carlo generic; `dr_map.py --library generic`).
     `dr_map.py --solver advantg` makes the δR map from an ADVANTG run instead.
+  - `standard/moderator/`, `standard/shield/`: the standard-layout problems (raise the U-235
+    fission rate; lower the neutron + photon dose), each a `problem.toml`. See
+    [docs/standard-log.md](docs/standard-log.md), section 7, for the commands.
   - `shield/`: a Cf-252 source, a water shield the loop redesigns, and the neutron dose rate in
     a detector behind it, lowered (r-z only). See [docs/shield-log.md](docs/shield-log.md),
     section 6, for the commands.
@@ -139,7 +149,8 @@ ruff check --fix . && ruff format .       # fix everything
 ## Status
 
 The full record of what was run, what was tried and why, is in
-[docs/caribu-log.md](docs/caribu-log.md) and [docs/shield-log.md](docs/shield-log.md).
+[docs/caribu-log.md](docs/caribu-log.md), [docs/shield-log.md](docs/shield-log.md) and
+[docs/standard-log.md](docs/standard-log.md).
 
 - **caribu, continuous energy:** U-235 fission rate density 5.039e8 ± 0.38% /cm³-s (OpenMC
   0.16.0, ENDF/B-VIII.1, 10⁷ histories). The same geometry in MCNP 6.3.0 with ENDF/B-VIII.0 and
@@ -313,8 +324,23 @@ The full record of what was run, what was tried and why, is in
   polyethylene); with the shielding list, to x0.0652 (2.914e4 +/- 3.9% pSv/s, Sn +0.6%): a
   tungsten core in a TiH2 body, 144 kg, 26 iterations in 70 minutes. Neutrons only: capture
   gammas are not yet in the dose. See [docs/shield-log.md](docs/shield-log.md).
-- **Next:** gammas in the shield's dose (a coupled library); make the constrained designs
-  buildable; rebuild from ENDF/B-VIII.1; shield each δR substitution for the cell it fills.
+- **ENDF/B-VIII.1 library and balanced thermal scattering:** the NJOY library is now built
+  from ENDF/B-VIII.1, the evaluation OpenMC's data uses, with 50 keV groups across the D-D line.
+  NJOY's thermal scatter rows fall 0.1-0.25% short of the total; in water that lost 5% of
+  thermal neutrons and made Sn 6% low. `xslib.balance_thermal` scales them to the totals. The
+  caribu results above used the unbalanced VIII.0 library, so their absolute Sn values were
+  about 6% low; their OpenMC-checked gains stand. See
+  [docs/standard-log.md](docs/standard-log.md), section 4.
+- **Standard problems** (`adjutant/standard.py`, `problems/standard`): one layout for every new
+  problem, D-D or D-T. Start designs agree with OpenMC to +0.2% and +2.5% (moderator D-D, D-T)
+  and -0.3% and -0.4% (shield). CADIS weight windows make the OpenMC checks 7-27x more
+  efficient. Design loops, checked in OpenMC: moderator x14.1 (D-D) and x18.8 (D-T), a void
+  cavity lined with D2O inside a BeO (D-D) or Be (D-T) reflector; shield x0.206 (D-D) and
+  x0.359 (D-T), lithium-loaded polyethylene on the axis with void around it. 35-72 minutes a
+  run. See [docs/standard-log.md](docs/standard-log.md).
+- **Next:** the 2.5% moderator D-T gap; Sn 5.5% low on the void-heavy shields; whether the D-T
+  shield is a local optimum (a run from a denser start); a room-return boundary; make the
+  constrained designs buildable; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
 

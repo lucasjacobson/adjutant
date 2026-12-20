@@ -66,6 +66,9 @@ COLOURS = {  # caribu's plots' colours where they share a material
     274: "#65a30d",  # borated PE, lime
     1001: "#ec4647",  # Li-PE, red
     331: "#334155",  # SS304, slate
+    42: "#155e75",  # B4C, dark teal
+    189: "#8b5e3c",  # Pb, brown
+    109: "#b8a88a",  # concrete, tan
 }
 OTHER = "#9c9c9c"
 FIXED = {"tube wall and cap (SS304)": "#334155", "tally": "#edae49"}
