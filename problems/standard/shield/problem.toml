@@ -8,3 +8,6 @@ source    = "DD"
 # lithium-loaded polyethylene, B4C), dense materials for fast neutrons (Fe, SS304, Cu, W, Pb)
 # and concrete.
 candidates = [42, 109, 112, 172, 189, 274, 275, 331, 364, 369, 392, 409, 1001]
+# P5: 14 MeV neutrons scatter sharply forward in tungsten; at P3 Sn was 27% low on a tungsten
+# rod design (8% at P5, 1.6% at P5 on 1 cm cells), and the loop exploited the error.
+order = 5

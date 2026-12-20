@@ -122,6 +122,7 @@ class Spec:
     start: int = compendium.WATER
     polar: int = 32  # Sn directions (product quadrature)
     azimuthal: int = 64
+    order: int = ORDER  # scattering order (P_N) of the library and the solves
 
     @property
     def minimize(self) -> bool:
@@ -173,6 +174,7 @@ def load(problem: str | Path) -> Spec:
         groups=cfg.get("groups", "fast-fine"),
         polar=cfg.get("polar", 32),
         azimuthal=cfg.get("azimuthal", 64),
+        order=cfg.get("order", ORDER),
     )
     if spec.objective not in ("maximize", "minimize"):
         raise ValueError(f"objective must be maximize or minimize, not {spec.objective}")
@@ -303,8 +305,9 @@ def endf_dir() -> Path:
 
 def build_library(spec: Spec, library: Path | None = None) -> None:
     """The candidates and the fixed materials, mixed from the NJOY library, Bondarenko-shielded
-    as infinite media of themselves, collapsed to fast-fine groups at P3; and the response per
-    group (U-235 fission at infinite dilution, barns; or dose per fluence, pSv cm²).
+    as infinite media of themselves, collapsed to fast-fine groups at the problem's scattering
+    order (P3 unless it sets one); and the response per group (U-235 fission at infinite
+    dilution, barns; or dose per fluence, pSv cm²).
 
     For a dose the library is coupled neutron-gamma (adjutant.gammalib): the neutron groups, then
     the 24 gamma groups, with photon production at infinite dilution; the gamma data are made
@@ -326,7 +329,7 @@ def build_library(spec: Spec, library: Path | None = None) -> None:
     if spec.gammas:
         nuclides = sorted({n for m in materials.values() for n in m.get_nuclide_atom_densities()})
         elements = sorted({gammalib.element_of(n) for n in nuclides})
-        gammalib.build(endf_dir(), Path(library).parent, nuclides, elements, fine, order=ORDER)
+        gammalib.build(endf_dir(), Path(library).parent, nuclides, elements, fine, order=spec.order)
         gam = gammalib.load(library, nuclides, elements)
     out = {}
     for mid, m in materials.items():
@@ -341,7 +344,7 @@ def build_library(spec: Spec, library: Path | None = None) -> None:
     n_g = len(gammalib.GAMMA_EDGES) - 1 if gam is not None else 0
     spec.library.parent.mkdir(parents=True, exist_ok=True)
     structure = edges if gam is None else np.arange(n_n + n_g + 1, dtype=float)
-    xslib.write_openmc(spec.library, out, structure, order=ORDER)
+    xslib.write_openmc(spec.library, out, structure, order=spec.order)
     if spec.response == "u235-fission":
         per_group = xslib.collapse_vector(lib["entries"]["U235"]["fission"], fine, weights, edges)
     else:
@@ -361,7 +364,8 @@ def build_library(spec: Spec, library: Path | None = None) -> None:
     )
     sn.write_void_xs(spec.void_xs, n_n + n_g)
     print(
-        f"wrote {spec.library} ({len(out)} materials, {n_n} neutron + {n_g} gamma groups, P{ORDER})"
+        f"wrote {spec.library} ({len(out)} materials, {n_n} neutron + {n_g} gamma groups, "
+        f"P{spec.order})"
     )
 
 
@@ -405,7 +409,7 @@ def sn_solve(spec, source, mode, ids=None, library=None, save_fluxes=None, **kw)
     MPI.COMM_WORLD.Barrier()
     kw["polar"] = kw.get("polar") or spec.polar
     kw["azimuthal"] = kw.get("azimuthal") or spec.azimuthal
-    kw.setdefault("order", ORDER)
+    kw["order"] = kw.get("order") or spec.order
     return rz.solve(
         mode,
         r,
@@ -645,6 +649,7 @@ def coarse_spec(spec: Spec, source: str) -> Spec:
         f'groups = "{COARSE["groups"]}"',
         f"polar = {COARSE['polar']}",
         f"azimuthal = {COARSE['azimuthal']}",
+        f"order = {spec.order}",
         "",
         "[layout]",
         *(f"{f.name} = {getattr(layout, f.name)}" for f in fields(Layout)),

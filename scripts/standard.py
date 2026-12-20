@@ -104,7 +104,7 @@ def cmd_sn(spec, source, args):
             np.savez(out / f"{args.mode}.npz", **{k: v for k, v in res.items() if k != "balance"})
         print(
             f"\n{args.mode} ({source}): {args.polar or spec.polar}x"
-            f"{args.azimuthal or spec.azimuthal}, P{args.order}, "
+            f"{args.azimuthal or spec.azimuthal}, P{args.order or spec.order}, "
             f"{res['groupsets']} groupsets, {MPI.COMM_WORLD.size} ranks: "
             f"setup {res['t_setup']:.1f} s, solve {res['t_solve']:.1f} s"
         )
@@ -351,7 +351,7 @@ def main():
     p.add_argument("mode", choices=["forward", "adjoint"])
     p.add_argument("--polar", type=int, help="default: the problem's (32)")
     p.add_argument("--azimuthal", type=int, help="default: the problem's (64)")
-    p.add_argument("--order", type=int, default=std.ORDER)
+    p.add_argument("--order", type=int, help="default: the problem's (3)")
     p.add_argument("--tol", type=float, default=1e-6)
     p.add_argument("--ids", type=Path)
     p.add_argument("--library", type=Path)

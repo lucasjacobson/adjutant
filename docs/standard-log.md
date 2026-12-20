@@ -4,8 +4,9 @@ One geometry for every test problem, so that designs for different objectives an
 be compared directly. Two problems use it so far: **moderator** (raise the U-235 fission rate in
 the tally; it replaces caribu's role) and **shield** (lower the neutron + photon dose rate in the
 tally). Each runs with a D-D or a D-T source. This log covers the setup, the accuracy checks
-(which turned up three errors, two of which had been cancelling), and the first four design
-runs.
+(which turned up three errors, two of which had been cancelling), the first four design
+runs, and the work on the D-T shield that followed: trial moves to escape a local optimum, and
+the finding that P3 scattering is not enough for 14 MeV neutrons in tungsten.
 
 Code: `adjutant/standard.py` (layout, library, Sn, design, OpenMC check), `scripts/standard.py`
 (command line), `adjutant/cadis.py` (weight windows), `adjutant/gammalib.py` (gamma data).
@@ -48,7 +49,8 @@ Starting from water everywhere lets the materials evolve in every direction; car
 
 - **Groups:** 109 neutron groups, "fast-fine": SCALE-44 below 100 keV, the library's fine
   groups above (Section 4.2), plus 24 gamma groups for the shield.
-- **Scattering order:** P3. A real P5 library changes the moderator's D-D answer by 0.08%.
+- **Scattering order:** P3 for the moderator, where a real P5 library changes the D-D answer by
+  0.08%. P5 for the shield (`order = 5` in its `problem.toml`; Section 6.3).
 - **Mesh and directions:** 2 cm cells and 32 × 64 directions. On the moderator with D-D, 1 cm
   cells changed the answer by under 1%, 48 × 96 directions by under 0.1%, and the 44-group set
   was 2.3% low. A solve takes 35–75 s on 12 ranks (222 s at the first settings).
@@ -204,20 +206,125 @@ Empty space wins because neutrons scattered out of the line of sight escape inst
 scattered back toward the tally. That depends on the vacuum boundary: with a room's walls or
 floor returning neutrons, empty space would no longer be free.
 
-## 6. Open points
+## 6. The D-T shield: escaping the local optimum
 
-- **The D-T shield may be a local optimum.** It cuts the dose 64% against 79% for D-D. The loop
-  makes small moves and stops when they stop gaining; refilling the volume would first scatter
-  more neutrons into the tally before it shields them, so it cannot find that route. A run from
-  a denser starting shield would show whether a better design exists.
-- **Sn is 5.5% low on both final shields**, against −0.3% and −0.4% on the water start. Both are
-  mostly void with a plug on the axis; ray effects in the void or the photon dose are possible
-  causes, not yet separated. It overstates the shield gains by a few percent, not their
-  direction.
+### 6.1 Trial moves
+
+The loop stops when small moves stop gaining, so it cannot reach a better design that is worse
+on the way there. With `--escapes N`, when it would stop it instead tries large moves, takes the
+best if it lowers the response, and carries on from there, up to N times:
+
+- **Swaps:** every material the design uses (more than half a cell's volume in all) is replaced
+  everywhere by each other candidate.
+- **Bands:** the free cells ranked by forward flux, by importance (adjoint flux) or by contributon
+  (forward × adjoint), the top 1–30% by volume filled with each candidate.
+- **Cores** (`--trial-cores`): fixed cylinders on the axis, filled with each candidate.
+
+Each phase has 150–180 trials. Each is first screened on a coarse model: 4 cm cells, 8 × 16
+directions, SCALE-44 groups, about 5 s a solve, 6 at a time on 4 ranks each, about 4.5 minutes
+for a phase. Only the best 5 (`--screen-top`) then get a full solve. On two sets of trials the
+coarse ranking matched the full one with Spearman 0.93 and 0.92. It found the same best trial in
+the first set, but not in the second, where no trial gained. It rates dense metals 10–30% too
+poorly, and its absolute values are about 45% low; only its ranking is used.
+
+### 6.2 Runs
+
+All D-T shield runs, as a fraction of the water start in OpenMC (5.891×10⁹ pSv/s):
+
+| Run | Start | Escapes used | Sn | OpenMC | Sn vs OpenMC | Time |
+|---|---|---|---|---|---|---|
+| `loop-dt` (Section 5) | water | none | ×0.341 | ×0.359 | −5.5% | 46 min |
+| `loop-dt-lipe` | Li-PE | none | ×0.338 | ×0.354 | −4.8% | 38 min |
+| `loop-dt-wcore` | W core | none | ×0.142 | — | — | 46 min |
+| `loop-dt-escape` | water, P3, cores | 1 (core → W) | ×0.142 | ×0.138 | +2.9% | 120 min |
+| `loop-dt-bands` | water, P3, bands | 0 (none gained) | ×0.338 | — | — | 68 min |
+| `loop-dt-bands2` | water, P3, swaps + bands | 3 | ×0.083 | ×0.113 | **−27.3%** | 116 min |
+| **`loop-dt-p5`** | water, P5, swaps + bands | 4 of 5 | ×0.091 | **×0.097** | −6.3% | 145 min |
+
+- **Without trial moves the loop stops at ×0.35** from water or from Li-PE.
+- **Every escape that helped was a swap** that brought in tungsten. The bands never made the top
+  5 of a phase.
+- **The tungsten cores of `loop-dt-wcore` and `loop-dt-escape`** were hand-picked. The swaps found
+  tungsten without that help.
+
+### 6.3 Scattering order: P3 is not enough for tungsten
+
+Sn was 27% low on the final design of `loop-dt-bands2`, against −0.4% on the water start and
+−5.5% on the void-heavy shields of Section 5. The loop had made the error a target: a design rich
+in tungsten looked ×0.083 in Sn but was ×0.113 in OpenMC. Tests on that design:
+
+| Sn case | Cells | Dose (pSv/s) | vs OpenMC (6.671×10⁸) | Solve |
+|---|---|---|---|---|
+| P3, 2 cm, 32 × 64 directions | 17 × 28 | 4.850×10⁸ | −27.3% | 64 s |
+| P3, 2 cm, 64 × 128 directions | 17 × 28 | 4.813×10⁸ | −27.9% | 234 s |
+| P3, 1 cm | 31 × 54 | 5.323×10⁸ | −20.2% | 218 s |
+| P5, 2 cm | 17 × 28 | 6.140×10⁸ | −8.0% | 79 s |
+| P5, 1 cm | 31 × 54 | 6.564×10⁸ | −1.6% | 262 s |
+
+- **Directions are not the cause:** doubling them in both angles changed the answer by under 1%,
+  so it is not a ray effect. 128 × 256 failed in OpenSn (its reflecting axis boundary needs
+  symmetric weights).
+- **The scattering order is most of it.** 14 MeV neutrons scatter strongly forward off tungsten,
+  which P3 cannot represent. Hydrogen-rich materials scatter less sharply forward at these
+  energies, which is why the water and Li-PE designs did not show it.
+- **The cell size is the rest:** 2 cm cells are too coarse for the thin tungsten parts.
+- **Photons are under 0.4% of the dose** in every case, so the error is all in the neutrons.
+
+The shield now uses P5 (`order = 5`): 25% more per solve. At P5 the water start is +0.04%
+against OpenMC (−0.4% at P3).
+
+### 6.4 The P5 run
+
+![Figure 7](img/standard-shield-dt-p5-mix.png)
+
+*Figure 7: shield, D-T source, at P5 (`loop-dt-p5`). Iterations 0, 8, 16 (stuck at ×0.357; the
+first swap, Li-PE → W, follows), 17, 24 and 27 (final, ×0.091 in Sn, ×0.097 in OpenMC).*
+
+![Figure 8](img/standard-shield-dt-p5-volumes.png)
+
+*Figure 8: `loop-dt-p5`, volume of each material in the design region and the dose rate by
+iteration. The tungsten and hydrides are under a litre each and do not show on this scale; the
+drop at iteration 17 is the first swap.*
+
+The loop alone reached ×0.357 by iteration 16, much as at P3, then took four escapes:
+
+| Iteration | Swap | Gain |
+|---|---|---|
+| 16 | Li-PE → W | ×0.357 → ×0.116 |
+| 24 | concrete → W | ×0.105 → ×0.100 |
+| 25 | SS304 → W | ×0.100 → ×0.095 |
+| 26 | Li-PE → TiH₂ | ×0.095 → ×0.091 |
+
+The fifth phase's best swap (TiH₂ → W) gained 0.25%, so the run stopped at iteration 27 after 28
+iterations, none rejected, in 145 minutes. The design is a tungsten rod on the axis from the cap
+to x ≈ 16 cm, a thin ZrH₂ sleeve around it, and a disc in front of the tally, tungsten at its rim
+and TiH₂ inside; the rest is void. Tungsten slows 14 MeV neutrons by inelastic scattering, and
+hydrogen then slows them further, where it works best.
+
+OpenMC gives 5.722×10⁸ ± 0.47% pSv/s, ×0.097 of the water start. That is 14% below the P3
+design (×0.113) and the best D-T shield so far. Sn is 6.3% low, close to the 8% the
+P5 / 2 cm test predicted, so it slightly overstates the gain but should rank designs correctly.
+
+![Figure 9](img/standard-shield-dt-p3swaps-mix.png)
+
+*Figure 9: for comparison, the P3 run with swaps (`loop-dt-bands2`): iterations 17, 18, 24, 25,
+26 and 27 (final, ×0.083 in Sn but ×0.113 in OpenMC). More tungsten and a longer rod than at P5,
+because P3 underrates how much it scatters toward the tally.*
+
+## 7. Open points
+
+- **Is ×0.097 the D-T optimum?** The trial moves only try one material swap or one region at a
+  time; the bands never helped. Two swaps at once, or trials built from the δR map, might find
+  more.
+- **Sn is about 6% low on the final shields** (−5.5% on D-D at P3, −6.3% on D-T at P5). 1 cm
+  cells would close most of it (Section 6.3) at about 4 times the cost, which suits a check of a
+  final design better than the whole loop.
+- **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
+  probably does not need P5 (0.08% on the start), but its designs have not been checked.
 - **The moderator's D-T start is 2.5% high** (Section 4.5), and its final design 2.3% high.
 - **No room return** (vacuum boundary), which favours empty space in both problems.
 
-## 7. Commands
+## 8. Commands
 
     S="python scripts/standard.py"
     $S moderator source --source DD          # beam-target source (once per source)
@@ -228,6 +335,8 @@ floor returning neutrons, empty space would no longer be free.
     $S moderator check --source DD --name loop-dd --iteration 15 --cadis
     $S moderator plot --source DD --name loop-dd --iterations 0 4 5 6 7 15
     $S shield geometry                       # Figure 1
+    $S shield design --source DT --name loop-dt-p5 --escapes 5   # with trial moves (Section 6)
 
-The same with `shield`, and `--source DT`. Set `ADJUTANT_ORDER` for a library at another
-scattering order.
+The same with `shield`, and `--source DT`. The scattering order is `order` in a problem's
+`problem.toml` (P3 if unset; `ADJUTANT_ORDER` changes that default); `sn --order` overrides it
+for one solve.

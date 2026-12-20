@@ -338,8 +338,18 @@ The full record of what was run, what was tried and why, is in
   cavity lined with D2O inside a BeO (D-D) or Be (D-T) reflector; shield x0.206 (D-D) and
   x0.359 (D-T), lithium-loaded polyethylene on the axis with void around it. 35-72 minutes a
   run. See [docs/standard-log.md](docs/standard-log.md).
-- **Next:** the 2.5% moderator D-T gap; Sn 5.5% low on the void-heavy shields; whether the D-T
-  shield is a local optimum (a run from a denser start); a room-return boundary; make the
+- **Escaping local optima** (`design.py --escapes N`): when the loop would stop, it tries large
+  moves (every used material swapped for each candidate; bands of cells ranked by flux,
+  importance or contributon), screens them on a coarse model (4 cm, 8x16 directions, 44 groups,
+  about 5 s a solve, six in parallel), gives the best 5 a full solve, and restarts from the best
+  if it gains. On the D-T shield the swaps brought in tungsten and took it from x0.36 to x0.097
+  in OpenMC (2.4 hours); the bands never helped.
+- **Scattering order per problem** (`order` in `problem.toml`): P3 put Sn 27% low on a
+  tungsten-rich shield (14 MeV neutrons scatter sharply forward in W), and the loop exploited
+  it. The shield now runs at P5: -6.3% on the final design, +0.04% on the start, 25% more per
+  solve.
+- **Next:** the 2.5% moderator D-T gap; Sn about 6% low on the final shields (1 cm cells would
+  close most of it); escapes for the other three runs; a room-return boundary; make the
   constrained designs buildable; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG
