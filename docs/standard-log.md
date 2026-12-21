@@ -242,7 +242,8 @@ All D-T shield runs, as a fraction of the water start in OpenMC (5.891×10⁹ pS
 | `loop-dt-bands2` | water, P3, swaps + bands | 3 | ×0.083 | ×0.113 | **−27.3%** | 116 min |
 | **`loop-dt-p5`** | water, P5, swaps + bands | 4 of 5 | ×0.091 | **×0.097** | −6.3% | 145 min |
 | `loop-dt-cf` | water, coarse-first, 8×16 coarse | 2 + 0 | ×0.134 | — | — | 53 min |
-| **`loop-dt-cf2`** | water, coarse-first, 16×32 coarse | 2 + 1 | ×0.092 | **×0.098** | −6.25% | **77 min** |
+| **`loop-dt-cf2`** | water, coarse-first, 16×32 coarse | 2 + 1 | ×0.092 | **×0.098** | −6.25% | 77 min |
+| **`loop-dt-cf3`** | as `cf2`, one finish phase | 2 + 1 | ×0.092 | **×0.098** | −6.25% | **61 min** |
 
 - **Without trial moves the loop stops at ×0.35** from water or from Li-PE.
 - **Every escape that helped was a swap** that brought in tungsten. The bands never made the top
@@ -367,8 +368,7 @@ cannot resolve the thin ZrH₂ sleeve and TiH₂ disc of `loop-dt-p5`, and the s
 not bring them back. That is worth about 1%.
 
 Of the 43 minutes of the full stage, about 15 were spent screening trial moves and 10 on full
-solves of trials, for 2%. A finish without escapes, or with one phase, should bring the total
-under an hour.
+solves of trials, for 2%; and only the first of its two trial phases gained.
 
 ### 6.6 Coarse-first on the moderator
 
@@ -404,6 +404,34 @@ polyethylene skin, one coarse cell thick, where the full loops left a mix.
 Across the three problems coarse-first gives designs within 1% of the full loop's, or better,
 and its full-model finish is mostly trial phases that found 2% once and nothing twice.
 
+### 6.7 A cheaper finish
+
+In all three coarse-first runs only one finish trial phase ever gained, the first on the D-T
+shield, whose coarse stage had used escapes; on the moderator the coarse stage used none, and
+the finish's phases found nothing either. So the finish now runs **one trial phase if an escape
+helped in the coarse stage, none otherwise** (`design_coarse_first` in `adjutant/standard.py`).
+
+Rerunning the D-T shield with it (`loop-dt-cf3`) gave the same design to the last digit: the
+finish's one phase found the same swap (concrete → W, +2%), and OpenMC the same 5.7816×10⁸
+± 0.51% pSv/s. It took **61 min** (33 coarse + 28 full) against 77.
+
+The moderator was not rerun. Its finish would skip its trial phase, which took 20 min each
+(screening 11–12 min plus five full solves) and found nothing, so from the logs it would end at
+the same designs in about 29 min (D-D) and 34 min (D-T), against 35 and 41 for the full loops.
+
+**Screening threads.** Screening runs six coarse solves at once on 4 MPI ranks each: 24
+processes, one per hardware thread of the 12 cores, where full solves use 12 ranks. Timed on 24
+coarse solves of this run's own trial designs:
+
+| Layout | Processes | 24 solves | Per solve, overall | Each solve alone |
+|---|---|---|---|---|
+| 6 workers × 4 ranks | 24 | 75 s (72 s repeated) | 3.0–3.1 s | 18 s |
+| 3 workers × 4 ranks | 12 | 99 s | 4.1 s | 12 s |
+
+Each solve runs 50% slower when the threads are shared, but twice as many run at once, so the
+batch is 25% faster; the responses are identical. 24 stays for screening. Whether a single full
+solve is faster at 12 ranks than at 24 has not been measured; 12 was a choice, not a result.
+
 ## 7. Open points
 
 - **Is ×0.097 the D-T optimum?** The trial moves only try one material swap or one region at a
@@ -412,9 +440,9 @@ and its full-model finish is mostly trial phases that found 2% once and nothing 
 - **Sn is about 6% low on the final shields** (−5.5% on D-D at P3, −6.3% on D-T at P5). 1 cm
   cells would close most of it (Section 6.3) at about 4 times the cost, which suits a check of a
   final design better than the whole loop.
-- **Coarse-first's finish is mostly trial phases** (Sections 6.5, 6.6), which gained 2% on
-  the D-T shield and nothing on the moderator. Skipping them, or running one only when the
-  coarse stage used an escape, would bring runs to about 30–40 minutes.
+- **Ranks for full solves:** 12 or 24 for one solve, and whether two 12-rank solves at once
+  (the finish's trial solves) beat one at a time, as they do for screening (Section 6.7).
+- **The moderator's cheaper finish** is estimated from logs, not rerun (Section 6.7).
 - **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
   probably does not need P5 (0.08% on the start), but its designs have not been checked.
 - **The moderator's D-T start is 2.5% high** (Section 4.5), and its final design 2.3% high.
@@ -432,7 +460,7 @@ and its full-model finish is mostly trial phases that found 2% once and nothing 
     $S moderator plot --source DD --name loop-dd --iterations 0 4 5 6 7 15
     $S shield geometry                       # Figure 1
     $S shield design --source DT --name loop-dt-p5 --escapes 5   # with trial moves (Section 6)
-    $S shield design --source DT --name loop-dt-cf2 --coarse-first --escapes 5   # Section 6.5
+    $S shield design --source DT --name loop-dt-cf3 --coarse-first --escapes 5   # Section 6.7
 
 The same with `shield`, and `--source DT`. The scattering order is `order` in a problem's
 `problem.toml` (P3 if unset; `ADJUTANT_ORDER` changes that default); `sn --order` overrides it

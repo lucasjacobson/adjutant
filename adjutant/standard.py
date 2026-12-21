@@ -726,9 +726,12 @@ COARSE_FINISH = {"tau": 2.0, "step": 0.2}  # trust region the full-model finish 
 def design_coarse_first(spec: Spec, source: str, args) -> list[dict]:
     """The loop on the coarse model (COARSE) to convergence, escapes included, in
     design/<name>/coarse; then its best design, remapped to the full mesh, finished on the full
-    model in design/<name>. Coarse solves take about 5 s against 80 s, and the coarse model
+    model in design/<name>. Coarse solves take about 8 s against 80 s, and the coarse model
     finds the shape of the design; the finish corrects what it gets wrong (it underrates dense
-    metals by 10-30%), starting from a mid-sized trust region (COARSE_FINISH)."""
+    metals by 10-30%), starting from a mid-sized trust region (COARSE_FINISH). The finish runs one
+    trial phase if an escape helped on the coarse model, none otherwise: its trial phases cost
+    most of its time, and on the three standard runs only the first, after coarse escapes, ever
+    gained."""
     from copy import copy
 
     out = spec.source_runs(source) / "design" / args.name
@@ -757,6 +760,13 @@ def design_coarse_first(spec: Spec, source: str, args) -> list[dict]:
     a2 = copy(args)
     a2.coarse_first = False
     a2.tau, a2.step = COARSE_FINISH["tau"], COARSE_FINISH["step"]
+    used = [e["escape"] for e in h1 if e.get("escape")]
+    a2.escapes = min(args.escapes, 1) if used else 0
+    print(
+        f"=== full stage escapes: {a2.escapes} "
+        f"(coarse stage used {', '.join(used) if used else 'none'})",
+        flush=True,
+    )
     h2 = _design(spec, source, a2, start_frac=f[:, :, None, :], start_candidates=cand)
     print(
         f"coarse-first: {(t1 + h2[-1].get('elapsed', 0)) / 60:.0f} min "

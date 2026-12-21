@@ -341,7 +341,7 @@ The full record of what was run, what was tried and why, is in
 - **Escaping local optima** (`design.py --escapes N`): when the loop would stop, it tries large
   moves (every used material swapped for each candidate; bands of cells ranked by flux,
   importance or contributon), screens them on a coarse model (4 cm, 16x32 directions, 44 groups,
-  about 8 s a solve, six in parallel), gives the best 5 a full solve, and restarts from the best
+  about 8 s a solve, six at once on 4 ranks each, all 24 threads), gives the best 5 a full solve, and restarts from the best
   if it gains. On the D-T shield the swaps brought in tungsten and took it from x0.36 to x0.097
   in OpenMC (2.4 hours); the bands never helped.
 - **Scattering order per problem** (`order` in `problem.toml`): P3 put Sn 27% low on a
@@ -349,12 +349,13 @@ The full record of what was run, what was tried and why, is in
   it. The shield now runs at P5: -6.3% on the final design, +0.04% on the start, 25% more per
   solve.
 - **Coarse-first loop** (`design --coarse-first`): the whole loop on the coarse model, remapped
-  to the full mesh, then a short full-model finish. On the D-T shield: x0.098 in OpenMC in
-  77 min, against x0.097 in 145 min for the full loop. It needed 16 polar directions in the
-  coarse model; with 8 it could not rank mostly-void designs and ended at x0.134. On the
-  moderator: x14.0 (D-D, 46 min) and x19.5 (D-T, 52 min) in OpenMC, against x14.1 and x18.8
-  for the full loops.
-- **Next:** a cheaper coarse-first finish (its trial phases found little); the 2.5% moderator
+  to the full mesh, then a short full-model finish, with one trial phase only if the coarse
+  stage used an escape. On the D-T shield: x0.098 in OpenMC in 61 min, against x0.097 in
+  145 min for the full loop. It needed 16 polar directions in the coarse model; with 8 it
+  could not rank mostly-void designs and ended at x0.134. On the moderator: x14.0 (D-D) and
+  x19.5 (D-T) in OpenMC, against x14.1 and x18.8 for the full loops, in 46 and 52 min with
+  the old finish (about 29 and 34 min without its trial phases, from the logs).
+- **Next:** 12 or 24 ranks for full solves, and two at once; the 2.5% moderator
   D-T gap; Sn about 6% low on the final shields (1 cm cells would
   close most of it); escapes for the other three runs; a room-return boundary; make the
   constrained designs buildable; shield each δR substitution for the cell it fills.
