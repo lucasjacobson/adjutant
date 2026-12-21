@@ -14,7 +14,8 @@ design made from them:
 2. solve forward with the proposal (Problem.solve, fluxes saved). The ratio of the
    actual gain to the predicted one decides, as in a trust-region method:
    - below --accept (or no gain): rejected. tau and step shrink by --shrink and a new proposal is
-     made from the same δR map, with no adjoint solve or map: a rejection costs one forward solve.
+     made from the same δR map, with no adjoint solve or map: a rejection costs one forward solve
+     (with solves at once, see below, the adjoint already started runs to its end and is dropped).
    - otherwise accepted; at or above --expand, tau and step grow by --grow (to --tau-max and
      --step-max). Then the adjoint solve and the δR map of the new design (adjutant.dr, first
      order) give the next proposal.
@@ -31,6 +32,11 @@ whole with each candidate (one forward solve each, logged in trials.json). If th
 the current design by more than --stop-gain, the loop restarts from it with the starting trust
 region; otherwise it stops. At most N such phases. With a screen (Problem.screen, a cheap model)
 every trial is ranked by it and only the best --screen-top get a full solve.
+
+Solves at once: when the problem allows it (Problem.solves_at_once > 1), the adjoint solve of a
+step starts with its forward one, as both need only the design, and the full solves of a trial
+phase run that many at a time. Two 12-rank solves at once on 12 cores take 75% of the time of
+two in turn; --sequential turns this off.
 
 Constraints (all optional):
 - --max-mass KG: the mass of everything in the free cells stays at or below KG. Must be at least
@@ -72,6 +78,7 @@ import math
 import sys
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -116,6 +123,10 @@ class Problem:
     # the start as fractions [i, j, k, candidate] (candidates in library order) instead of
     # start_ids; e.g. a design from a coarser model, remapped
     start_frac: np.ndarray | None = None
+    # full solves that may run at the same time; above 1, solve must take a keyword slot=k
+    # (0 <= k < solves_at_once) for forward solves run beside others, and save their fluxes
+    # apart from the design's own (slot None)
+    solves_at_once: int = 1
 
 
 PROBE_WINDOW = 5  # iterations back that a rejection counts as having tested the trust region
@@ -144,6 +155,7 @@ class Settings:
     exclude: list = field(default_factory=list)
     keep_out: list = field(default_factory=list)  # boxes, two numbers per axis in centres
     minimize: bool = False
+    sequential: bool = False  # one solve at a time even where the problem allows more
 
     @classmethod
     def from_args(cls, args):
@@ -178,6 +190,11 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     )
     ap.add_argument(
         "--screen-top", type=int, default=d.screen_top, help="screened trials given a full solve"
+    )
+    ap.add_argument(
+        "--sequential",
+        action="store_true",
+        help="one full solve at a time (default: adjoint beside forward, trials in parallel)",
     )
     ap.add_argument(
         "--min-gain", type=float, default=d.min_gain, help="stop when a step predicts less, x R"
@@ -396,6 +413,8 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
     pure, order = read_library(problem.library, problem.groups)
     candidates = sorted(pure)
     problem.candidates = candidates
+    at_once = 1 if s.sequential else max(1, problem.solves_at_once)
+    side = ThreadPoolExecutor(1)  # the adjoint beside the forward, when at_once > 1
     # The order of the fractions' last axis, for plots and checks made after the library changes.
     (out / "candidates.json").write_text(json.dumps(candidates))
     fixed = problem.fixed.copy()
@@ -557,15 +576,36 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                 )
             trials = trials[: s.screen_top]
         best = None
+        tags = []
         for t in trials:
-            name, c, f = t["region"], t["fill"], t["frac"]
-            tag = f"trial-{it:02d}-{name}-m{c}"
-            t_ids, t_mixed = materials(f, candidates, pure, s.quantum)
+            tag = f"trial-{it:02d}-{t['region']}-m{t['fill']}"
+            t_ids, t_mixed = materials(t["frac"], candidates, pure, s.quantum)
             t_used = {f"m{i}": pure[i] for i in np.unique(t_ids) if i in pure and i != sn.VOID}
             t_used.update({f"m{i}": x for i, x in t_mixed.items()})
             np.save(out / f"{tag}.npy", t_ids)
             xslib.write_openmc(out / f"{tag}.h5", t_used, edges, order)
-            rt = problem.solve("forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log")
+            tags.append(tag)
+        if at_once > 1:
+            slots = list(range(at_once))
+
+            def solve_trial(tag):
+                k = slots.pop()
+                try:
+                    return problem.solve(
+                        "forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log", slot=k
+                    )
+                finally:
+                    slots.append(k)
+
+            with ThreadPoolExecutor(at_once) as pool:
+                responses = list(pool.map(solve_trial, tags))
+        else:
+            responses = [
+                problem.solve("forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log")
+                for tag in tags
+            ]
+        for t, rt in zip(trials, responses, strict=True):
+            name, c, f = t["region"], t["fill"], t["frac"]
             print(f"  trial {name} <- m{c}: R = {rt:.5e} ({rt / r_base:.3f} x)", flush=True)
             entry_t = {"after_iteration": it, "region": name, "fill": c, "response": rt}
             if "screen_ratio" in t:
@@ -592,6 +632,11 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         print(f"  {len(mixed)} mixtures", flush=True)
 
         log = out / f"iter-{it:02d}"
+        adjoint = None
+        if at_once > 1:  # the adjoint beside the forward; dropped if the step is rejected
+            adjoint = side.submit(
+                problem.solve, "adjoint", ids_file, lib_file, Path(f"{log}-adj.log")
+            )
         r = problem.solve("forward", ids_file, lib_file, Path(f"{log}-fwd.log"))
         entry = {"iteration": it, "response": r, "tau": tau, "step": step}
         if ctx["limits"]:
@@ -621,6 +666,8 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
             )
         converged = ""
         if not accepted:
+            if adjoint is not None:
+                adjoint.result()  # let it finish before the next solve reuses its files
             tau, step = tau * s.shrink, step * s.shrink
             t0 = time.time()
             frac, moves, predicted = propose(base, dmap, ctx, tau, step * r_base, 1e-6 * r_base)
@@ -631,9 +678,12 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                 tau = min(tau * s.grow, s.tau_max)
                 step = min(step * s.grow, s.step_max)
             base, r_base, base_it = frac, r, it
-            entry["response_adjoint"] = problem.solve(
-                "adjoint", ids_file, lib_file, Path(f"{log}-adj.log")
-            )
+            if adjoint is not None:
+                entry["response_adjoint"] = adjoint.result()
+            else:
+                entry["response_adjoint"] = problem.solve(
+                    "adjoint", ids_file, lib_file, Path(f"{log}-adj.log")
+                )
             t0 = time.time()
             xs = dict(xs_pure)
             xs.update({i: (x["total"], x["scatter"].transpose(0, 2, 1)) for i, x in mixed.items()})
@@ -718,4 +768,5 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         f"{history[-1]['elapsed'] / 60:.0f} min",
         flush=True,
     )
+    side.shutdown()
     return history

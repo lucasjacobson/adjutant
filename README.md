@@ -355,7 +355,11 @@ The full record of what was run, what was tried and why, is in
   could not rank mostly-void designs and ended at x0.134. On the moderator: x14.0 (D-D) and
   x19.5 (D-T) in OpenMC, against x14.1 and x18.8 for the full loops, in 46 and 52 min with
   the old finish (about 29 and 34 min without its trial phases, from the logs).
-- **Next:** 12 or 24 ranks for full solves, and two at once; the 2.5% moderator
+- **Solves at once** (default; `--sequential` turns it off): each iteration's adjoint solve runs
+  beside its forward one, and a trial phase's full solves two at a time. Two 12-rank solves at
+  once take 75% of the time of two in turn; one solve on 24 ranks is no faster than on 12.
+  Checked with stand-in solvers, not yet on a real run.
+- **Next:** a D-T shield rerun to check solves at once; the 2.5% moderator
   D-T gap; Sn about 6% low on the final shields (1 cm cells would
   close most of it); escapes for the other three runs; a room-return boundary; make the
   constrained designs buildable; shield each δR substitution for the cell it fills.

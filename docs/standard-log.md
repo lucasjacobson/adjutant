@@ -429,8 +429,39 @@ coarse solves of this run's own trial designs:
 | 3 workers × 4 ranks | 12 | 99 s | 4.1 s | 12 s |
 
 Each solve runs 50% slower when the threads are shared, but twice as many run at once, so the
-batch is 25% faster; the responses are identical. 24 stays for screening. Whether a single full
-solve is faster at 12 ranks than at 24 has not been measured; 12 was a choice, not a result.
+batch is 25% faster; the responses are identical. 24 stays for screening.
+
+### 6.8 Full solves: 12 ranks, two at once
+
+Full solves had always used 12 ranks, one per core, as a choice rather than a measurement.
+Timed on the final design of `loop-dt-cf3` (iteration 3), forward:
+
+| Test | Time | R |
+|---|---|---|
+| One solve, 12 ranks | 101.9 s, 101.4 s | 5.420420×10⁸ both times |
+| One solve, 24 ranks | 108.4 s, 102.9 s | 5.426610×10⁸ both times |
+| Two solves at once, 12 ranks each | 152.8 s for both | — |
+| The same two in turn | 203.3 s | — |
+
+- **24 ranks do not help one solve:** 1–6% slower. The r-z mesh has about 400 cells, so split
+  24 ways each rank has little work between the messages of each sweep, and ranks sharing a
+  core slow the whole solve to their pace.
+- **Two 12-rank solves at once take 75% of the time of two in turn,** as with screening: two
+  independent jobs fill the 24 hardware threads without either waiting on the other.
+- **The rank count moves R by 0.11%** (each layout repeats exactly): the mesh is split
+  differently, and the iterations stop at a slightly different point within the tolerance. Far
+  below the gains the loop acts on, but a reason to keep the rank count fixed within a run.
+
+So the loop now runs, by default (`SOLVES_AT_ONCE = 2` in `adjutant/standard.py`;
+`--sequential` turns it off):
+- **the adjoint solve beside the forward one** at every iteration, since both need only the
+  design. An accepted step should take about 75% of the time; a rejected one about 150%,
+  because the adjoint is already running and is dropped. Rejections have been 0–5 per run.
+- **the full solves of a trial phase two at a time,** each with its own flux directory
+  (`slot-0`, `slot-1`), so they no longer overwrite the design's forward fluxes.
+
+This has been checked with stand-in solvers (the adjoint starts with the forward, the trials
+alternate between the two slots, `--sequential` gives the old order), not yet on a real run.
 
 ## 7. Open points
 
@@ -440,8 +471,8 @@ solve is faster at 12 ranks than at 24 has not been measured; 12 was a choice, n
 - **Sn is about 6% low on the final shields** (−5.5% on D-D at P3, −6.3% on D-T at P5). 1 cm
   cells would close most of it (Section 6.3) at about 4 times the cost, which suits a check of a
   final design better than the whole loop.
-- **Ranks for full solves:** 12 or 24 for one solve, and whether two 12-rank solves at once
-  (the finish's trial solves) beat one at a time, as they do for screening (Section 6.7).
+- **Solves at once is untested on a real run** (Section 6.8); a D-T shield rerun should give
+  the same design as `loop-dt-cf3` in less time.
 - **The moderator's cheaper finish** is estimated from logs, not rerun (Section 6.7).
 - **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
   probably does not need P5 (0.08% on the start), but its designs have not been checked.

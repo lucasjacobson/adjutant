@@ -630,6 +630,10 @@ BAND_FRACTIONS = {
     "importance": (0.02, 0.1),
 }
 SCREEN_WORKERS, SCREEN_RANKS = 6, 4  # coarse solves at once, and ranks each
+# Full solves at once (on --ranks each): the adjoint beside the forward, trials in pairs. Two
+# 12-rank solves at once took 153 s on the 12 cores, against 203 s in turn; one solve on 24
+# ranks was no faster than on 12.
+SOLVES_AT_ONCE = 2
 # The coarse model, for screening trials and --coarse-first. 16 polar directions, not 8: at 8 the
 # model could not tell a good D-T shield (mostly void) from one 1.7x worse, and a loop on it
 # found the worse one; the azimuthal count barely matters (16x32 = 16x64 to 0.1%).
@@ -805,8 +809,9 @@ def _design(
     out = out or spec.source_runs(source) / "design" / args.name
     out.mkdir(parents=True, exist_ok=True)
 
-    def solve(mode, ids_file, lib_file, log):
-        return run_sn(spec, source, mode, ids_file, lib_file, flux_dir, args.ranks, log)
+    def solve(mode, ids_file, lib_file, log, slot=None):
+        fd = flux_dir if slot is None else flux_dir / f"slot-{slot}"
+        return run_sn(spec, source, mode, ids_file, lib_file, fd, args.ranks, log)
 
     def dr_map(ids_, xs):
         sens = dr_rz.sensitivities(fwd, adj, args.ranks, r, x)
@@ -903,6 +908,7 @@ def _design(
         screen=screen if getattr(args, "screen", True) else None,
         screen_many=screen_many if getattr(args, "screen", True) else None,
         start_frac=start_frac,
+        solves_at_once=SOLVES_AT_ONCE,
     )
     (out / "problem.json").write_text(
         json.dumps({"problem": spec.name, "source": source, "objective": spec.objective}, indent=1)
