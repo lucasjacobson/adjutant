@@ -351,8 +351,11 @@ The full record of what was run, what was tried and why, is in
 - **Coarse-first loop** (`design --coarse-first`): the whole loop on the coarse model, remapped
   to the full mesh, then a short full-model finish. On the D-T shield: x0.098 in OpenMC in
   77 min, against x0.097 in 145 min for the full loop. It needed 16 polar directions in the
-  coarse model; with 8 it could not rank mostly-void designs and ended at x0.134.
-- **Next:** coarse-first on the moderator; the 2.5% moderator D-T gap; Sn about 6% low on the final shields (1 cm cells would
+  coarse model; with 8 it could not rank mostly-void designs and ended at x0.134. On the
+  moderator: x14.0 (D-D, 46 min) and x19.5 (D-T, 52 min) in OpenMC, against x14.1 and x18.8
+  for the full loops.
+- **Next:** a cheaper coarse-first finish (its trial phases found little); the 2.5% moderator
+  D-T gap; Sn about 6% low on the final shields (1 cm cells would
   close most of it); escapes for the other three runs; a room-return boundary; make the
   constrained designs buildable; shield each δR substitution for the cell it fills.
 

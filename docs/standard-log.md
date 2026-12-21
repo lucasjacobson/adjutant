@@ -370,6 +370,40 @@ Of the 43 minutes of the full stage, about 15 were spent screening trial moves a
 solves of trials, for 2%. A finish without escapes, or with one phase, should bring the total
 under an hour.
 
+### 6.6 Coarse-first on the moderator
+
+The same command on the moderator (`--coarse-first --escapes 5`, at P3), against the full-model
+runs of Section 5, which tried no trial moves:
+
+| Run | OpenMC fission rate | vs water | Sn vs OpenMC | Coarse + full | Time |
+|---|---|---|---|---|---|
+| D-D, full loop (`loop-dd`) | 1.5598×10⁻¹³ ± 0.07% | ×14.1 | +1.9% | — | 35 min |
+| D-D, coarse-first (`loop-dd-cf`) | 1.5512×10⁻¹³ ± 0.08% | ×14.0 | +1.1% | 16 + 31 min | 46 min |
+| D-T, full loop (`loop-dt`) | 2.0249×10⁻¹³ ± 0.07% | ×18.8 | +2.3% | — | 41 min |
+| D-T, coarse-first (`loop-dt-cf`) | **2.0955×10⁻¹³ ± 0.06%** | **×19.5** | +1.9% | 16 + 36 min | 52 min |
+
+- **The coarse stage does most of the work:** 16 iterations in 16 min, and its remapped design
+  is 3% (D-D) and 5% (D-T) short of the final one on the full model.
+- **No trial move helped** on either source: every phase's best swap gained under 0.1%. Each
+  phase still costs a screening and five full solves, which is why these runs are slower than
+  the full loops that tried none.
+- **D-D is 0.6% worse than the full loop, D-T 3.5% better.** The D-T gain is in the reflector:
+  the coarse-first design is beryllium nearly to the edge, inside a BeO layer and a
+  polyethylene skin, where the full loop's has a thicker BeO skin.
+
+![Figure 11](img/standard-moderator-cf-mix.png)
+
+*Figure 11: moderator, final designs. Top, D-D: the full loop (`loop-dd`, iteration 15) and
+coarse-first (`loop-dd-cf`, iteration 4). Bottom, D-T: `loop-dt` (iteration 17) and
+`loop-dt-cf` (iteration 6). Fission rates are Sn, relative to the water start.*
+
+The layouts match Section 5.1: a void cavity lined with D₂O, polyethylene round the tally, and a
+BeO (D-D) or beryllium (D-T) reflector. The coarse-first designs have a cleaner 4 cm
+polyethylene skin, one coarse cell thick, where the full loops left a mix.
+
+Across the three problems coarse-first gives designs within 1% of the full loop's, or better,
+and its full-model finish is mostly trial phases that found 2% once and nothing twice.
+
 ## 7. Open points
 
 - **Is ×0.097 the D-T optimum?** The trial moves only try one material swap or one region at a
@@ -378,8 +412,9 @@ under an hour.
 - **Sn is about 6% low on the final shields** (−5.5% on D-D at P3, −6.3% on D-T at P5). 1 cm
   cells would close most of it (Section 6.3) at about 4 times the cost, which suits a check of a
   final design better than the whole loop.
-- **Coarse-first is tested on one problem.** The moderator, whose optimum is not mostly void,
-  may behave differently; and the finish could drop its trial phases (Section 6.5).
+- **Coarse-first's finish is mostly trial phases** (Sections 6.5, 6.6), which gained 2% on
+  the D-T shield and nothing on the moderator. Skipping them, or running one only when the
+  coarse stage used an escape, would bring runs to about 30–40 minutes.
 - **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
   probably does not need P5 (0.08% on the start), but its designs have not been checked.
 - **The moderator's D-T start is 2.5% high** (Section 4.5), and its final design 2.3% high.
