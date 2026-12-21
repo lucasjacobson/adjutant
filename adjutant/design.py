@@ -113,6 +113,9 @@ class Problem:
     # screen_many([(frac, tag), ...]) -> responses: the same for many designs at once (in
     # parallel); used instead of screen when given
     screen_many: Callable[[list], list] | None = None
+    # the start as fractions [i, j, k, candidate] (candidates in library order) instead of
+    # start_ids; e.g. a design from a coarser model, remapped
+    start_frac: np.ndarray | None = None
 
 
 PROBE_WINDOW = 5  # iterations back that a rejection counts as having tested the trust region
@@ -437,9 +440,12 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         print(f"  {int(keep.sum())} cells kept out", flush=True)
     if s.exclude:
         print(f"  excluded: {s.exclude}", flush=True)
-    start_frac = np.zeros(problem.start_ids.shape + (len(candidates),))
-    for k, c in enumerate(candidates):
-        start_frac[..., k] = problem.start_ids == c
+    if problem.start_frac is not None:
+        start_frac = problem.start_frac
+    else:
+        start_frac = np.zeros(problem.start_ids.shape + (len(candidates),))
+        for k, c in enumerate(candidates):
+            start_frac[..., k] = problem.start_ids == c
     m0 = masses(start_frac, ctx)
     for name, m, cap in zip(ctx["limits"], m0, ctx["caps"], strict=True):
         print(f"  mass limit {name}: start {m / 1e3:.1f} kg, cap {cap / 1e3:.1f} kg", flush=True)

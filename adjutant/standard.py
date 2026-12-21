@@ -630,13 +630,17 @@ BAND_FRACTIONS = {
     "importance": (0.02, 0.1),
 }
 SCREEN_WORKERS, SCREEN_RANKS = 6, 4  # coarse solves at once, and ranks each
-COARSE = {"cell": 4.0, "groups": "SCALE-44", "polar": 8, "azimuthal": 16}  # screening model
+# The coarse model, for screening trials and --coarse-first. 16 polar directions, not 8: at 8 the
+# model could not tell a good D-T shield (mostly void) from one 1.7x worse, and a loop on it
+# found the worse one; the azimuthal count barely matters (16x32 = 16x64 to 0.1%).
+COARSE = {"cell": 4.0, "groups": "SCALE-44", "polar": 16, "azimuthal": 32}
 
 
 def coarse_spec(spec: Spec, source: str) -> Spec:
     """The problem on the coarse screening model (COARSE), in runs/coarse/, with its source and
-    library built on first use. A solve takes about 5 s; it ranks large moves like the full
-    model (Spearman 0.92-0.93 on the D-T shield's trials) but not their size."""
+    library built on first use. A solve takes about 8 s. It ranks large moves like the full model
+    but not their size; a loop run on it (--coarse-first) and remapped to the full mesh landed
+    within 4% of the full loop's D-T shield in half the time."""
     d = spec.runs / "coarse"
     d.mkdir(parents=True, exist_ok=True)
     layout = replace(spec.layout, cell=COARSE["cell"])
@@ -696,8 +700,84 @@ def trial_regions(layout: Layout, r, x) -> dict[str, np.ndarray]:
     return {f"core{radius:g}": ((rc < radius) & between)[..., None] for radius in TRIAL_RADII}
 
 
-def design(spec: Spec, source: str, args) -> None:
-    """adjutant.design.run on the layout: free cells are the design region."""
+def quantize(frac: np.ndarray, quantum: float) -> np.ndarray:
+    """Fractions [..., candidate] rounded to multiples of ``quantum`` that still sum to 1 in each
+    cell (largest remainders round up)."""
+    n = round(1 / quantum)
+    f = frac / frac.sum(-1, keepdims=True) * n
+    steps = np.floor(f)
+    short = (n - steps.sum(-1)).astype(int)
+    rank = np.argsort(np.argsort(-(f - steps), axis=-1), axis=-1)
+    steps += rank < short[..., None]
+    return steps / n
+
+
+def design(spec: Spec, source: str, args) -> list[dict]:
+    """adjutant.design.run on the layout: free cells are the design region. With
+    --coarse-first, design_coarse_first."""
+    if getattr(args, "coarse_first", False):
+        return design_coarse_first(spec, source, args)
+    return _design(spec, source, args)
+
+
+COARSE_FINISH = {"tau": 2.0, "step": 0.2}  # trust region the full-model finish starts from
+
+
+def design_coarse_first(spec: Spec, source: str, args) -> list[dict]:
+    """The loop on the coarse model (COARSE) to convergence, escapes included, in
+    design/<name>/coarse; then its best design, remapped to the full mesh, finished on the full
+    model in design/<name>. Coarse solves take about 5 s against 80 s, and the coarse model
+    finds the shape of the design; the finish corrects what it gets wrong (it underrates dense
+    metals by 10-30%), starting from a mid-sized trust region (COARSE_FINISH)."""
+    from copy import copy
+
+    out = spec.source_runs(source) / "design" / args.name
+    c = coarse_spec(spec, source)
+    t0 = time.time()
+    a1 = copy(args)
+    a1.coarse_first = False
+    print("=== coarse stage", flush=True)
+    h1 = _design(c, source, a1, screen_spec=c, out=out / "coarse", flux_name=f"{args.name}-coarse")
+    t1 = time.time() - t0
+    ok = [e for e in h1 if not e.get("rejected")]
+    best = (min if spec.minimize else max)(ok, key=lambda e: e["response"])
+    fc = np.load(out / "coarse" / f"iter-{best['iteration']:02d}-frac.npy")
+    cand = json.loads((out / "coarse" / "candidates.json").read_text())
+    r, x, ids, fixed = mesh(spec.layout)
+    cr, cx, _, _ = mesh(c.layout)
+    f = rz.remap(fc[:, :, 0, :], cr, cx, r, x)
+    for k, cid in enumerate(cand):  # fixed cells exactly as in the full start
+        f[fixed, k] = ids[fixed] == cid
+    f = quantize(f, args.quantum)
+    print(
+        f"=== full stage, from coarse iteration {best['iteration']} "
+        f"(coarse R = {best['response']:.5e}, {t1 / 60:.0f} min)",
+        flush=True,
+    )
+    a2 = copy(args)
+    a2.coarse_first = False
+    a2.tau, a2.step = COARSE_FINISH["tau"], COARSE_FINISH["step"]
+    h2 = _design(spec, source, a2, start_frac=f[:, :, None, :], start_candidates=cand)
+    print(
+        f"coarse-first: {(t1 + h2[-1].get('elapsed', 0)) / 60:.0f} min "
+        f"({t1 / 60:.0f} coarse, {h2[-1].get('elapsed', 0) / 60:.0f} full)",
+        flush=True,
+    )
+    return h2
+
+
+def _design(
+    spec: Spec,
+    source: str,
+    args,
+    screen_spec: Spec | None = None,
+    out: Path | None = None,
+    flux_name: str | None = None,
+    start_frac: np.ndarray | None = None,
+    start_candidates: list | None = None,
+) -> list[dict]:
+    """The loop on ``spec``: trials screened on ``screen_spec`` (default: the coarse model),
+    results in ``out`` (default: design/<name>), starting from ``start_frac`` if given."""
     from adjutant import dr_rz
     from adjutant.design import Problem, Settings, materials, read_library, run
 
@@ -710,9 +790,9 @@ def design(spec: Spec, source: str, args) -> None:
         c[..., None] for c in np.meshgrid(sn.cell_centres(r), sn.cell_centres(x), indexing="ij")
     ]
     groups = len(np.load(spec.response_file)["response"])
-    flux_dir = args.flux_dir / spec.name / args.name
+    flux_dir = args.flux_dir / spec.name / (flux_name or args.name)
     fwd, adj = flux_dir / "forward_", flux_dir / "adjoint_"
-    out = spec.source_runs(source) / "design" / args.name
+    out = out or spec.source_runs(source) / "design" / args.name
     out.mkdir(parents=True, exist_ok=True)
 
     def solve(mode, ids_file, lib_file, log):
@@ -737,7 +817,7 @@ def design(spec: Spec, source: str, args) -> None:
     def screen(frac, tag, worker=0, ranks=None):
         """The fractional design on the coarse model: its response."""
         if not coarse_state:
-            c = coarse_spec(spec, source)
+            c = screen_spec or coarse_spec(spec, source)
             cr, cx, _, _ = mesh(c.layout)
             c_groups = len(np.load(c.response_file)["response"])
             c_pure, c_order = read_library(c.library, c_groups)
@@ -790,6 +870,8 @@ def design(spec: Spec, source: str, args) -> None:
             return list(pool.map(one, jobs))
 
     in_library = sorted(read_library(spec.library, groups)[0])
+    if start_candidates is not None and list(start_candidates) != in_library:
+        raise ValueError("the start design's candidates differ from the library's")
     s = Settings.from_args(args)
     s.minimize = spec.minimize
     # Materials in the library that are not candidates (the fixed SS304) never fill a cell.
@@ -810,8 +892,9 @@ def design(spec: Spec, source: str, args) -> None:
         trial_regions=regions,
         screen=screen if getattr(args, "screen", True) else None,
         screen_many=screen_many if getattr(args, "screen", True) else None,
+        start_frac=start_frac,
     )
     (out / "problem.json").write_text(
         json.dumps({"problem": spec.name, "source": source, "objective": spec.objective}, indent=1)
     )
-    run(problem, s, out)
+    return run(problem, s, out)

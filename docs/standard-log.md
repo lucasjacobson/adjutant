@@ -6,7 +6,8 @@ the tally; it replaces caribu's role) and **shield** (lower the neutron + photon
 tally). Each runs with a D-D or a D-T source. This log covers the setup, the accuracy checks
 (which turned up three errors, two of which had been cancelling), the first four design
 runs, and the work on the D-T shield that followed: trial moves to escape a local optimum, and
-the finding that P3 scattering is not enough for 14 MeV neutrons in tungsten.
+the finding that P3 scattering is not enough for 14 MeV neutrons in tungsten, and a
+coarse-first loop that reaches the same shield in half the time.
 
 Code: `adjutant/standard.py` (layout, library, Sn, design, OpenMC check), `scripts/standard.py`
 (command line), `adjutant/cadis.py` (weight windows), `adjutant/gammalib.py` (gamma data).
@@ -240,6 +241,8 @@ All D-T shield runs, as a fraction of the water start in OpenMC (5.891×10⁹ pS
 | `loop-dt-bands` | water, P3, bands | 0 (none gained) | ×0.338 | — | — | 68 min |
 | `loop-dt-bands2` | water, P3, swaps + bands | 3 | ×0.083 | ×0.113 | **−27.3%** | 116 min |
 | **`loop-dt-p5`** | water, P5, swaps + bands | 4 of 5 | ×0.091 | **×0.097** | −6.3% | 145 min |
+| `loop-dt-cf` | water, coarse-first, 8×16 coarse | 2 + 0 | ×0.134 | — | — | 53 min |
+| **`loop-dt-cf2`** | water, coarse-first, 16×32 coarse | 2 + 1 | ×0.092 | **×0.098** | −6.25% | **77 min** |
 
 - **Without trial moves the loop stops at ×0.35** from water or from Li-PE.
 - **Every escape that helped was a swap** that brought in tungsten. The bands never made the top
@@ -311,6 +314,62 @@ P5 / 2 cm test predicted, so it slightly overstates the gain but should rank des
 26 and 27 (final, ×0.083 in Sn but ×0.113 in OpenMC). More tungsten and a longer rod than at P5,
 because P3 underrates how much it scatters toward the tally.*
 
+### 6.5 Coarse-first
+
+Most of the 145 minutes is full-model solves for small steps. `design --coarse-first` runs the
+whole loop, escapes included, on the coarse model (4 cm cells, 44 groups), maps its best design
+onto the 2 cm mesh (each fine cell takes the fractions of the coarse cell it lies in, rounded to
+the 0.05 quantum, with the tube and tally cells reset), and finishes with a short full-model loop
+that starts at tau 2, step 0.2.
+
+**The first try failed** (`loop-dt-cf`, coarse model at 8×16 directions). The coarse stage
+reached ×0.072 on its own model, but the remapped design was ×0.154 on the full one, and the
+finish only took it to ×0.134. Evaluating both final designs on several in-between models showed
+why. Each entry is the dose rate relative to water on that model:
+
+| Model | `loop-dt-p5` iter 27 | `loop-dt-cf` remapped | cf ÷ p5 | Solve |
+|---|---|---|---|---|
+| full: 2 cm, 109 groups, 32×64 | ×0.091 | ×0.154 | 1.69 | — |
+| 2 cm, 44 groups, 8×16 | ×0.103 | ×0.107 | 1.04 | 8 s |
+| 2 cm, 109 groups, 8×16 | ×0.118 | ×0.130 | 1.10 | 12 s |
+| 4 cm, 109 groups, 32×64 | ×0.089 | ×0.142 | 1.60 | 34 s |
+| 2 cm, 44 groups, 32×64 | ×0.077 | ×0.132 | 1.72 | 51 s |
+| 4 cm, 44 groups, 16×32 | ×0.061 | ×0.112 | 1.84 | 8 s |
+| 4 cm, 44 groups, 16×64 | ×0.061 | ×0.112 | — | 12 s |
+| 4 cm, 44 groups, 32×32 | ×0.074 | ×0.120 | — | 12 s |
+
+With 8 polar directions, no mesh or group structure could tell the two designs apart: both are
+mostly void, and streaming through void is what few directions get wrong. Cells and groups shift
+the absolute numbers but keep the ranking; the azimuthal count barely matters. So the
+coarse model now uses **16×32 directions** (about 8 s a solve, against 5 s); this also applies
+to the screening of trial moves.
+
+**The second try** (`loop-dt-cf2`) worked:
+
+- **Coarse stage:** 31 iterations in 33 min, with two escapes (Li-PE → W, TiH₂ → W); ×0.057
+  on the coarse model.
+- **Remap:** ×0.0953 on the full model before any full-model step (×0.154 the first time).
+- **Full stage:** 4 iterations in 43 min. Two small steps gained 1.5% and one swap (concrete →
+  W) 2%; the next phase's best trial gained 0.04%, so it stopped at
+  iteration 3.
+- **Result:** ×0.092 in Sn. OpenMC gives 5.782×10⁸ ± 0.51% pSv/s, **×0.098**, about 1% above
+  `loop-dt-p5`; Sn is 6.25% low, the same bias as for the full-loop design.
+
+![Figure 10](img/standard-shield-dt-cf-mix.png)
+
+*Figure 10: shield, D-T source. Left, the full loop's final design (`loop-dt-p5`, iteration 27).
+Middle, the coarse-first run's coarse design remapped to the 2 cm mesh. Right, its final design
+(`loop-dt-cf2`, iteration 3). Dose rates are Sn, relative to the water start.*
+
+Both designs are a tungsten rod on the axis widening toward the tally, with the rest void. The
+coarse-first one has no hydride: the coarse stage swapped its TiH₂ for tungsten, as 4 cm cells
+cannot resolve the thin ZrH₂ sleeve and TiH₂ disc of `loop-dt-p5`, and the short finish does
+not bring them back. That is worth about 1%.
+
+Of the 43 minutes of the full stage, about 15 were spent screening trial moves and 10 on full
+solves of trials, for 2%. A finish without escapes, or with one phase, should bring the total
+under an hour.
+
 ## 7. Open points
 
 - **Is ×0.097 the D-T optimum?** The trial moves only try one material swap or one region at a
@@ -319,6 +378,8 @@ because P3 underrates how much it scatters toward the tally.*
 - **Sn is about 6% low on the final shields** (−5.5% on D-D at P3, −6.3% on D-T at P5). 1 cm
   cells would close most of it (Section 6.3) at about 4 times the cost, which suits a check of a
   final design better than the whole loop.
+- **Coarse-first is tested on one problem.** The moderator, whose optimum is not mostly void,
+  may behave differently; and the finish could drop its trial phases (Section 6.5).
 - **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
   probably does not need P5 (0.08% on the start), but its designs have not been checked.
 - **The moderator's D-T start is 2.5% high** (Section 4.5), and its final design 2.3% high.
@@ -336,6 +397,7 @@ because P3 underrates how much it scatters toward the tally.*
     $S moderator plot --source DD --name loop-dd --iterations 0 4 5 6 7 15
     $S shield geometry                       # Figure 1
     $S shield design --source DT --name loop-dt-p5 --escapes 5   # with trial moves (Section 6)
+    $S shield design --source DT --name loop-dt-cf2 --coarse-first --escapes 5   # Section 6.5
 
 The same with `shield`, and `--source DT`. The scattering order is `order` in a problem's
 `problem.toml` (P3 if unset; `ADJUTANT_ORDER` changes that default); `sn --order` overrides it

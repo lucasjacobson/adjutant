@@ -372,6 +372,11 @@ def main():
     )
     p.add_argument("--trial-cores", action="store_true", help="add the fixed cores to the trials")
     p.add_argument(
+        "--coarse-first",
+        action="store_true",
+        help="run the loop on the coarse model first, then finish on the full one",
+    )
+    p.add_argument(
         "--no-screen", dest="screen", action="store_false", help="solve every trial in full"
     )
     add_arguments(p)
