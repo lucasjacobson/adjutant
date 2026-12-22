@@ -8,7 +8,8 @@ tally). Each runs with a D-D or a D-T source. This log covers the setup, the acc
 runs, and the work on the D-T shield that followed: trial moves to escape a local optimum, and
 the finding that P3 scattering is not enough for 14 MeV neutrons in tungsten, and a
 coarse-first loop that reaches the same shield in half the time. Last, the moderator's tally
-became free to move, which more than doubled its D-D fission rate (Section 7).
+became free to move, which more than doubled its D-D fission rate, and got a mesh graded towards
+the source, which halved the Sn error there (Section 7).
 
 Code: `adjutant/standard.py` (layout, library, Sn, design, OpenMC check), `scripts/standard.py`
 (command line), `adjutant/cadis.py` (weight windows), `adjutant/gammalib.py` (gamma data).
@@ -465,7 +466,7 @@ This was checked with stand-in solvers (the adjoint starts with the forward, the
 alternate between the two slots, `--sequential` gives the old order). The runs of Section 7
 used it without trouble, but no run has been repeated with and without it to time the saving.
 
-## 7. Moving the tally (D-D moderator)
+## 7. Moving the tally (moderator)
 
 The tally's distance from the source, 20 cm to its front face, was a choice. For a moderator it
 need not be fixed: the sample goes wherever the thermal flux is highest. With `--tally-step N`
@@ -490,7 +491,7 @@ from there; if not, it goes back.
 
 `--tally-at X` starts the tally in the column nearest X. Without `--tally-step` it stays there.
 
-### 7.2 Runs
+### 7.2 D-D runs
 
 All D-D, coarse-first, from water unless noted. OpenMC with CADIS windows.
 
@@ -547,6 +548,68 @@ fixed at 21 cm (left) and free to move (right). The tally is outlined.*
 
 The tally trials cost time: 73 minutes against 38, about 11 of them on the failed 1.48 cm trial.
 
+### 7.4 D-T
+
+Same mesh and loop as `loop-dd-tally3`, from water at 21 cm.
+
+| Run | Tally | Final position | OpenMC, 10⁻¹³ /s | Sn vs OpenMC | Time |
+|---|---|---|---|---|---|
+| `loop-dt-cf` | fixed (Section 6.6) | 21 cm | 2.095 ± 0.06% | +1.9% | 52 min |
+| **`loop-dt-tally`** | moving, with tally trials | **5.38 cm** | **3.520 ± 0.05%** | +2.9% | 70 min |
+| `loop-dt-at3.43` | held | 3.43 cm | 3.420 ± 0.11% | +2.9% | 43 min |
+
+- **Moving the tally raises the rate ×1.68.** The loop settled at 7.33 cm; a trial at 5.38 cm
+  first lost 6.5% and ended 3% higher.
+- **D-T's advantage nearly disappears.** At 21 cm it gave 35% more than D-D for the same source
+  strength; with the tally free it gives 1% more.
+- **Four trial steps were nearly too few.** The trial at 3.43 cm was still climbing when it ran
+  out, 5.5% behind. The full run held there closed to 2.8% behind in Sn, so the loop's choice
+  stood.
+
+### 7.5 A graded mesh
+
+Near the source and tally the features that matter (the polyethylene between cap and tally, the
+tally itself) are one 2 cm cell thick. The final moving-tally designs, solved again with the
+same materials on other meshes:
+
+| Mesh | Cells | D-D, Sn vs OpenMC | D-T, Sn vs OpenMC | Solve |
+|---|---|---|---|---|
+| 2 cm (standard) | 493 | +3.8% | +2.9% | 68–69 s |
+| 1 cm near, 2 cm outside | 777 | +1.8% | +1.4% | 84–103 s |
+| 1 cm everywhere | 1792 | +1.8% | +1.4% | 218–236 s |
+| 0.5 cm near, 2 cm outside | 1537 | +1.5% | not run | 184 s |
+
+"Near" is r < 8, −3 < x < 12. Fine cells are only needed there. With 4 cm cells outside as well
+(392 cells, 48–57 s) Sn moved by 0.3% (D-D) and 0.05% (D-T) against the same design on 2 cm outer
+cells. Merging the outer cells blends their materials, so that case has no OpenMC value of its
+own. The last 1.5% is not from the mesh; its cause is not known.
+
+The problem **`moderator-graded`** uses such a mesh: 1 cm for r < 8, −3 < x < 12.5, and 4 cm
+outside, 15 × 27 cells. It takes everything else, the source and library included, from
+`moderator` (`base` in its `problem.toml`). The tally stays 2 cm long, over two columns, and
+moves 1 cm at a time. It has to stay in the fine part, so it starts at 11.5 cm, not 21. The
+coarse model has 2 cm cells near the source, so the tally has its real length there too.
+
+| Run (`moderator-graded`) | Final position | OpenMC, 10⁻¹³ /s | vs 2 cm mesh | Sn vs OpenMC | Time |
+|---|---|---|---|---|---|
+| D-D, `loop-dd-tally` | 3.5 cm | **3.501 ± 0.03%** | +0.4% | +1.4% | 55 min (was 73) |
+| D-T, `loop-dt-tally` | 5.5 cm | **3.546 ± 0.05%** | +0.7% | +1.4% | 45 min (was 70) |
+
+![Figure 13](img/standard-moderator-graded-mix.png)
+
+*Figure 13: material mix of the final designs on the graded mesh, D-D (left) and D-T (right),
+with the tally free to move. The tally is outlined.*
+
+- **The 2 cm mesh was not holding the designs back much.** The gain is under 1%; what the
+  graded mesh buys is accuracy and time. Part of the time may come from the nearer start.
+- **The peak is flat.** In Sn, after their trial steps, D-D is 0.2% lower at 4.5 cm and 6.3%
+  lower at 2.5 cm; D-T is 0.4% lower at 4.5 cm and 1.2% lower at 6.5 cm. Both 4.5 cm trials
+  were still gaining, so the best position is about 3.5–4.5 cm for D-D and 4.5–5.5 cm for D-T.
+- **The coarse model now ranks positions correctly** for both sources, and the full stage only
+  added 1% (D-D) and 3% (D-T).
+- **The two sources want different reflectors:** BeO around the polyethylene jacket for D-D, Be
+  metal for D-T with BeO further out.
+
 ## 8. Open points
 
 - **Is ×0.097 the D-T optimum?** The trial moves only try one material swap or one region at a
@@ -557,11 +620,11 @@ The tally trials cost time: 73 minutes against 38, about 11 of them on the faile
   final design better than the whole loop.
 - **Solves at once has run but not been timed against a run without it** (Section 6.8); a D-T
   shield rerun should give the same design as `loop-dt-cf3` in less time.
-- **The moving tally** (Section 7) has only been run on the D-D moderator. D-T neutrons need
-  more slowing down, so their best position is probably further out. It moves in mesh columns
-  of about 2 cm, and a real sample would absorb neutrons, which the model ignores.
-- **The coarse model misplaces a tally near the cap** (Section 7.3): the full stage has to
-  correct it.
+- **A real sample would absorb neutrons,** which the moving tally's model ignores (Section 7).
+- **The last 1.5% between Sn and OpenMC** on the moving-tally designs is not from the mesh
+  (Section 7.5). The energy groups and the scattering order have not been checked there.
+- **The shield still uses the 2 cm mesh.** Its error comes from tungsten parts wherever the loop
+  puts them, so a mesh graded towards the source may not help it as much.
 - **The moderator's cheaper finish** is estimated from logs, not rerun (Section 6.7).
 - **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
   probably does not need P5 (0.08% on the start), but its designs have not been checked.
@@ -582,6 +645,8 @@ The tally trials cost time: 73 minutes against 38, about 11 of them on the faile
         --tally-step 1                       # the tally free to move (Section 7)
     $S moderator design --source DD --name loop-dd-at3.43 --coarse-first --escapes 5 \
         --tally-at 3.43                      # and held in one place
+    $S moderator-graded design --source DD --name loop-dd-tally --coarse-first --escapes 5 \
+        --tally-step 1                       # on the graded mesh (Section 7.5)
     $S shield geometry                       # Figure 1
     $S shield design --source DT --name loop-dt-p5 --escapes 5   # with trial moves (Section 6)
     $S shield design --source DT --name loop-dt-cf3 --coarse-first --escapes 5   # Section 6.7

@@ -409,6 +409,8 @@ def main():
 
     spec = std.load(args.problem)
     source = args.source or spec.source
+    if spec.base and args.command in ("source", "library"):
+        sys.exit(f"{spec.name} uses the source and library of {spec.base.name}: build them there")
     if args.command == "source":
         print(std.make_source(spec, source))
     elif args.command == "library":

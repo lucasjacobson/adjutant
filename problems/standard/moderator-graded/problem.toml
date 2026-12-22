@@ -1,0 +1,15 @@
+# The moderator problem on a graded mesh: 1 cm cells near the source and the tally, 4 cm outside.
+# On the final moving-tally designs that halves Sn's difference from OpenMC with 20% fewer cells
+# (docs/standard-log.md, Section 7.5). Objective, candidates, source and library are the moderator's.
+base = "../moderator"
+
+[layout]
+cell = 4.0
+near_cell = 1.0
+near_radius = 8.0
+near_back = 3.0
+near_front = 12.5
+# The same world (x from -15 to 37) with the tally starting inside the fine region, where it can
+# move in 1 cm steps (design --tally-step 1).
+distance = 10.5
+beyond = 24.5

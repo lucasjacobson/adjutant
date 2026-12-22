@@ -76,6 +76,13 @@ class Layout:
     # Above 0, a wall problem: the design region is only the slab from x = standoff (the source
     # is at x = 0) to the tally's front face, across the whole radius; the rest is fixed void.
     standoff: float = 0.0
+    # Above 0, a graded mesh: cells at most near_cell for r < near_radius and for
+    # -near_back < x < near_front (bands across the grid), at most ``cell`` elsewhere. The tally
+    # keeps its length there, however many columns that is.
+    near_cell: float = 0.0
+    near_radius: float = 8.0
+    near_back: float = 3.0
+    near_front: float = 12.5
 
     @property
     def end(self) -> float:
@@ -135,6 +142,7 @@ class Spec:
     polar: int = 32  # Sn directions (product quadrature)
     azimuthal: int = 64
     order: int = ORDER  # scattering order (P_N) of the library and the solves
+    base: Path | None = None  # a problem whose source and library this one uses
 
     @property
     def minimize(self) -> bool:
@@ -153,24 +161,40 @@ class Spec:
         return self.runs / (source or self.source).lower()
 
     @property
+    def data(self) -> Path:
+        """Where the source and library are: runs/, or the base problem's."""
+        return (self.base or self.dir) / "runs"
+
+    @property
     def library(self) -> Path:
-        return self.runs / "mgxs" / "njoy.h5"
+        return self.data / "mgxs" / "njoy.h5"
 
     @property
     def response_file(self) -> Path:
-        return self.runs / "mgxs" / "response.npz"
+        return self.data / "mgxs" / "response.npz"
 
     @property
     def void_xs(self) -> Path:
-        return self.runs / "mgxs" / "void.xs"
+        return self.data / "mgxs" / "void.xs"
 
 
 def load(problem: str | Path) -> Spec:
-    """The problem in directory ``problem`` (or problems/standard/<problem>)."""
+    """The problem in directory ``problem`` (or problems/standard/<problem>). With ``base`` (another
+    problem's directory), keys not given are the base's, and so are the source and library."""
     d = Path(problem)
     if not (d / "problem.toml").exists():
         d = Path(__file__).resolve().parents[1] / "problems" / "standard" / str(problem)
     cfg = tomllib.loads((d / "problem.toml").read_text())
+    base = None
+    if "base" in cfg:
+        base = (d / cfg["base"]).resolve()
+        base_cfg = tomllib.loads((base / "problem.toml").read_text())
+        if "base" in base_cfg:
+            raise ValueError(f"{base} has a base itself")
+        for key in ("candidates", "groups", "order", "response"):  # fixed by the library
+            if key in cfg and cfg[key] != base_cfg.get(key, cfg[key]):
+                raise ValueError(f"{key} must be the base problem's")
+        cfg = {**base_cfg, **cfg, "layout": {**base_cfg.get("layout", {}), **cfg.get("layout", {})}}
     names = {f.name for f in fields(Layout)}
     unknown = set(cfg.get("layout", {})) - names
     if unknown:
@@ -187,6 +211,7 @@ def load(problem: str | Path) -> Spec:
         polar=cfg.get("polar", 32),
         azimuthal=cfg.get("azimuthal", 64),
         order=cfg.get("order", ORDER),
+        base=base,
     )
     if spec.objective not in ("maximize", "minimize"):
         raise ValueError(f"objective must be maximize or minimize, not {spec.objective}")
@@ -202,12 +227,16 @@ def load(problem: str | Path) -> Spec:
 # --- Mesh ---
 
 
-def _nodes(planes, cell):
+def _nodes(planes, cell, near=None):
+    """Nodes with a plane at each of ``planes`` and cells at most ``cell``; ``near`` = (lo, hi,
+    size): at most ``size`` between lo and hi."""
+    if near:
+        planes = [*planes, *near[:2]]
     planes = sorted(set(planes))
-    counts = [
-        max(1, math.ceil((b - a) / cell - 1e-9))
-        for a, b in zip(planes[:-1], planes[1:], strict=True)
-    ]
+    counts = []
+    for a, b in zip(planes[:-1], planes[1:], strict=True):
+        size = near[2] if near and near[0] <= (a + b) / 2 <= near[1] else cell
+        counts.append(max(1, math.ceil((b - a) / size - 1e-9)))
     return sn.mesh_nodes(planes, counts)
 
 
@@ -218,8 +247,14 @@ def mesh(layout: Layout):
     boxes = [L.world, L.tube, L.tube_wall, L.cap, L.source, L.tally]
     if L.design_slab:
         boxes.append(L.design_slab)
-    r = _nodes([v for b in boxes for v in b[:2]], L.cell)
-    x = _nodes([v for b in boxes for v in b[2:]], L.cell)
+    near_r = near_x = None
+    if L.near_cell > 0:
+        if L.distance + L.tally_length > L.near_front + 1e-9:
+            raise ValueError("the tally must lie in the fine part of a graded mesh (near_front)")
+        near_r = (0.0, L.near_radius, L.near_cell)
+        near_x = (-L.near_back, L.near_front, L.near_cell)
+    r = _nodes([v for b in boxes for v in b[:2]], L.cell, near_r)
+    x = _nodes([v for b in boxes for v in b[2:]], L.cell, near_x)
     steel = rz.in_box(r, x, L.tube_wall) | rz.in_box(r, x, L.cap)
     fixed = steel | rz.in_box(r, x, L.tube) | rz.in_box(r, x, L.tally)
     if L.design_slab:
@@ -231,34 +266,49 @@ def mesh(layout: Layout):
 
 def tally_box(spec: Spec, r, x, at: float | None = None):
     """The tally box: the layout's, or with ``at`` (an x coordinate) the mesh column containing
-    it, out to the tally radius (a tally moved by the design loop's --tally-step)."""
+    it, out to the tally radius (a tally moved by the design loop's --tally-step). On a graded
+    mesh, the columns that make up the tally's length centred nearest ``at``."""
     if at is None:
         return spec.layout.tally
+    if spec.layout.near_cell > 0:
+        spans = _tally_spans(spec.layout, x)
+        a, b = min(spans, key=lambda s: abs((x[s[0]] + x[s[1]]) / 2 - at))
+        return (0.0, spec.layout.tally_radius, float(x[a]), float(x[b]))
     j = int(np.searchsorted(x, at)) - 1
     if not 0 <= j < len(x) - 1:
         raise ValueError(f"tally position {at} is outside the mesh")
     return (0.0, spec.layout.tally_radius, float(x[j]), float(x[j + 1]))
 
 
+def _tally_spans(L: Layout, x) -> list[tuple[int, int]]:
+    """The places on the mesh for a tally past the end cap, as node index pairs: each run of
+    columns exactly its length long on a graded mesh, else each column."""
+    first = int(np.searchsorted(x, L.wall - 1e-9))
+    if L.near_cell <= 0:
+        return [(j, j + 1) for j in range(first, len(x) - 1)]
+    ends = [(j, int(np.abs(x - x[j] - L.tally_length).argmin())) for j in range(first, len(x) - 1)]
+    return [(a, b) for a, b in ends if abs(x[b] - x[a] - L.tally_length) < 1e-6]
+
+
 def tally_positions(spec: Spec, r, x, fixed):
-    """Where --tally-step may put the tally: each mesh column past the end cap whose cells out
-    to the tally radius are all free (apart from the tally's own). Returns the column indices,
-    their centres, the tally mask [ir, ix] at each, and the index of the layout's tally."""
+    """Where --tally-step may put the tally: each place past the end cap (_tally_spans) whose
+    cells out to the tally radius are all free (apart from the tally's own). Returns the column
+    indices of each, their centres, the tally masks [ir, ix], and the index of the layout's."""
     L = spec.layout
     tally0 = rz.in_box(r, x, L.tally)
     other = fixed & ~tally0
     rows = sn.cell_centres(r) < L.tally_radius
-    xc = sn.cell_centres(x)
-    cols = [j for j in range(len(xc)) if xc[j] > L.wall and not other[rows, j].any()]
+    spans = [(a, b) for a, b in _tally_spans(L, x) if not other[rows, a:b].any()]
+    cols = [list(range(a, b)) for a, b in spans]
     masks = []
     for j in cols:
         m = np.zeros_like(fixed)
-        m[rows, j] = True
+        m[np.ix_(rows, j)] = True
         masks.append(m)
     start = next((k for k, m in enumerate(masks) if np.array_equal(m, tally0)), None)
     if start is None:
-        raise ValueError("the layout's tally is not one mesh column: it cannot move")
-    return cols, [float(xc[j]) for j in cols], masks, start
+        raise ValueError("the layout's tally is not one of the places it could move to")
+    return cols, [float(x[a] + x[b]) / 2 for a, b in spans], masks, start
 
 
 # --- Source ---
@@ -293,7 +343,7 @@ entry_position    = ["0 cm", "0 cm", "0 cm"]
 
 
 def source_h5(spec: Spec, source: str) -> Path:
-    return spec.source_runs(source) / "source" / source.lower() / "source.h5"
+    return spec.data / source.lower() / "source" / source.lower() / "source.h5"
 
 
 def make_source(spec: Spec, source: str) -> Path:
@@ -427,7 +477,7 @@ def response_vector(spec: Spec, box=None) -> np.ndarray:
 
 def source_density(spec: Spec, source: str) -> np.ndarray:
     """Emission per cm³ per group in the Sn source box (highest group first)."""
-    cache = spec.source_runs(source) / "source-groups.npz"
+    cache = spec.data / source.lower() / "source-groups.npz"
     edges = np.load(spec.response_file)["group_edges"]
     if cache.exists():
         c = np.load(cache)
@@ -727,7 +777,8 @@ def coarse_spec(spec: Spec, source: str) -> Spec:
     within 4% of the full loop's D-T shield in half the time."""
     d = spec.runs / "coarse"
     d.mkdir(parents=True, exist_ok=True)
-    layout = replace(spec.layout, cell=COARSE["cell"])
+    layout = replace(spec.layout, cell=COARSE["cell"], near_cell=2 * spec.layout.near_cell)
+    shared = coarse_spec(load(spec.base), source).dir if spec.base else None
     lines = [
         "# Coarse screening model of the problem one directory up (adjutant.standard.COARSE).",
         f'objective = "{spec.objective}"',
@@ -738,6 +789,7 @@ def coarse_spec(spec: Spec, source: str) -> Spec:
         f"polar = {COARSE['polar']}",
         f"azimuthal = {COARSE['azimuthal']}",
         f"order = {spec.order}",
+        *([f'base = "{shared.as_posix()}"'] if shared else []),
         "",
         "[layout]",
         *(f"{f.name} = {getattr(layout, f.name)}" for f in fields(Layout)),
@@ -932,14 +984,17 @@ def _design(
         return np.array([(dens * v)[m].sum() / v[m].sum() for m in tally_masks])
 
     def move_tally(frac, a, b):
-        """The tally from column cols[a] to cols[b]; the material it moves into goes to the
-        cells it leaves."""
+        """The tally from columns cols[a] to cols[b]; the material of the columns it enters goes
+        to those it leaves."""
         rows = sn.cell_centres(r) < spec.layout.tally_radius
+        enters = [j for j in cols[b] if j not in cols[a]]
+        leaves = [j for j in cols[a] if j not in cols[b]]
         new = frac.copy()
-        new[rows, cols[a]] = frac[rows, cols[b]]
         void = np.zeros(frac.shape[-1])
         void[problem.candidates.index(sn.VOID)] = 1.0
-        new[rows, cols[b]] = void
+        for i, j in zip(leaves, enters, strict=True):
+            new[rows, i] = frac[rows, j]
+            new[rows, j] = void
         return new
 
     def dr_map(ids_, xs):

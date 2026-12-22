@@ -363,8 +363,12 @@ The full record of what was run, what was tried and why, is in
   tally sits, from the forward flux it already has, and before stopping tries the neighbouring
   positions with a few material steps each. On the D-D moderator the tally went from 21 to
   3.4 cm and the fission rate rose x2.25 in OpenMC, to 3.49e-13 per atom per second, in 73 min.
-  `--tally-at X` holds it in one place instead.
-- **Next:** the moving tally on the D-T moderator; a shield of least mass for a dose limit; a
+  `--tally-at X` holds it in one place instead. For D-T: 5.4 cm, x1.68, 3.52e-13.
+- **Graded mesh** (`moderator-graded`): 1 cm cells near the source and tally, 4 cm outside. It
+  halves Sn's difference from OpenMC on the moving-tally designs (to 1.4%) and the design runs
+  took 45-55 min instead of 70-73. The designs gained under 1%: 3.50e-13 for D-D with the tally
+  at 3.5 cm, 3.55e-13 for D-T at 5.5 cm. Use it for moderator work.
+- **Next:** a shield of least mass for a dose limit; a
   D-T shield rerun to time solves at once; the 2.5% moderator D-T gap; Sn about 6% low on the
   final shields (1 cm cells would close most of it); escapes for the other three runs; a room-return boundary; make the
   constrained designs buildable; shield each δR substitution for the cell it fills.
