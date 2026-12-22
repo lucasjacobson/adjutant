@@ -140,7 +140,7 @@ ruff check --fix . && ruff format .       # fix everything
     `dr_map.py --solver advantg` makes the δR map from an ADVANTG run instead.
   - `standard/moderator/`, `standard/shield/`: the standard-layout problems (raise the U-235
     fission rate; lower the neutron + photon dose), each a `problem.toml`. See
-    [docs/standard-log.md](docs/standard-log.md), section 7, for the commands.
+    [docs/standard-log.md](docs/standard-log.md), section 9, for the commands.
   - `shield/`: a Cf-252 source, a water shield the loop redesigns, and the neutron dose rate in
     a detector behind it, lowered (r-z only). See [docs/shield-log.md](docs/shield-log.md),
     section 6, for the commands.
@@ -358,10 +358,15 @@ The full record of what was run, what was tried and why, is in
 - **Solves at once** (default; `--sequential` turns it off): each iteration's adjoint solve runs
   beside its forward one, and a trial phase's full solves two at a time. Two 12-rank solves at
   once take 75% of the time of two in turn; one solve on 24 ranks is no faster than on 12.
-  Checked with stand-in solvers, not yet on a real run.
-- **Next:** a D-T shield rerun to check solves at once; the 2.5% moderator
-  D-T gap; Sn about 6% low on the final shields (1 cm cells would
-  close most of it); escapes for the other three runs; a room-return boundary; make the
+  Used in the moving-tally runs, but not yet timed against a run without it.
+- **Moving the tally** (`design --tally-step N`): the loop also chooses where along the axis the
+  tally sits, from the forward flux it already has, and before stopping tries the neighbouring
+  positions with a few material steps each. On the D-D moderator the tally went from 21 to
+  3.4 cm and the fission rate rose x2.25 in OpenMC, to 3.49e-13 per atom per second, in 73 min.
+  `--tally-at X` holds it in one place instead.
+- **Next:** the moving tally on the D-T moderator; a shield of least mass for a dose limit; a
+  D-T shield rerun to time solves at once; the 2.5% moderator D-T gap; Sn about 6% low on the
+  final shields (1 cm cells would close most of it); escapes for the other three runs; a room-return boundary; make the
   constrained designs buildable; shield each δR substitution for the cell it fills.
 
 ## Notes carried over from PADVANTG

@@ -33,6 +33,21 @@ the current design by more than --stop-gain, the loop restarts from it with the 
 region; otherwise it stops. At most N such phases. With a screen (Problem.screen, a cheap model)
 every trial is ranked by it and only the best --screen-top get a full solve.
 
+Moving the tally (--tally-step N, problems that give Problem.positions): where a response
+region does not disturb the flux (a void tally scored at infinite dilution), the forward flux of
+a design gives the response at every other place the region could be, for the same materials:
+R(k) = R x Rf(k) / Rf(here), Rf from Problem.position_response. After each accepted step the
+loop compares the best place within N positions with the material proposal, and takes whichever
+predicts more; a move slides the region and carries the material it moves into to the cells it
+leaves (Problem.move_tally). The next forward solve accepts or rejects it like any step; a
+rejected move leaves the trust region as it was and bans that place until the region moves.
+
+A move can lose at first and still win once the materials have adapted. So when the loop would
+stop, it also tries each neighbouring place it has not been to (--tally-trial-steps N): the
+region moves there whatever that does to the response, and gets up to N material steps from the
+starting trust region. If the response passes that of the design it left, the loop goes on from
+there; otherwise it returns to that design. Each place is tried once.
+
 Solves at once: when the problem allows it (Problem.solves_at_once > 1), the adjoint solve of a
 step starts with its forward one, as both need only the design, and the full solves of a trial
 phase run that many at a time. Two 12-rank solves at once on 12 cores take 75% of the time of
@@ -127,6 +142,17 @@ class Problem:
     # (0 <= k < solves_at_once) for forward solves run beside others, and save their fluxes
     # apart from the design's own (slot None)
     solves_at_once: int = 1
+    # Places the response region may move to (--tally-step): masks (shape of fixed), in order
+    # along the line it moves on, with ``position_x`` their coordinate for the record and
+    # ``start_position`` the one the start design uses. With positions, solve must take a
+    # keyword position=k. position_response() -> the response at every position, from the last
+    # forward solve's saved fluxes, materials unchanged (up to a constant factor).
+    # move_tally(frac, a, b) -> frac with the region moved from position a to b.
+    positions: list | None = None
+    position_x: list | None = None
+    start_position: int = 0
+    position_response: Callable[[], np.ndarray] | None = None
+    move_tally: Callable[[np.ndarray, int, int], np.ndarray] | None = None
 
 
 PROBE_WINDOW = 5  # iterations back that a rejection counts as having tested the trust region
@@ -156,6 +182,8 @@ class Settings:
     keep_out: list = field(default_factory=list)  # boxes, two numbers per axis in centres
     minimize: bool = False
     sequential: bool = False  # one solve at a time even where the problem allows more
+    tally_step: int = 0  # positions the response region may move per step; 0: it stays put
+    tally_trial_steps: int = 4  # material steps a tally trial gets to pay off; 0: no trials
 
     @classmethod
     def from_args(cls, args):
@@ -190,6 +218,19 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     )
     ap.add_argument(
         "--screen-top", type=int, default=d.screen_top, help="screened trials given a full solve"
+    )
+    ap.add_argument(
+        "--tally-step",
+        type=int,
+        default=d.tally_step,
+        help="let the tally move up to N positions per step (problems that allow it)",
+    )
+    ap.add_argument(
+        "--tally-trial-steps",
+        type=int,
+        default=d.tally_trial_steps,
+        help="with --tally-step, when converged try the tally in each neighbouring position with "
+        "this many material steps to pay off (0: off)",
     )
     ap.add_argument(
         "--sequential",
@@ -427,6 +468,15 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
             inside &= (c > a) & (c < b)
         keep |= inside
     fixed |= keep
+    moving = problem.positions is not None  # or held at start_position, with tally_step 0
+    if s.tally_step > 0 and problem.positions is None:
+        sys.exit("--tally-step: this problem's tally cannot move")
+    if moving:
+        fixed_base = fixed & ~problem.positions[problem.start_position]
+
+        def fixed_at(k):
+            return fixed_base | problem.positions[k]
+
     rho = np.array([problem.density.get(c, 0.0) for c in candidates])
     limits, caps = [], []
     if s.max_mass is not None:
@@ -488,11 +538,72 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         tau, step = float(st["tau"]), float(st["step"])
         escapes = int(st["escapes"]) if "escapes" in st else 0
         elapsed = history[-1]["elapsed"]
+        pos = int(st["pos"]) if "pos" in st else problem.start_position
+        pos_try = int(st["pos_try"]) if "pos_try" in st else pos
+        banned = set(np.atleast_1d(st["banned"]).tolist()) if "banned" in st else set()
+        tried = set(np.atleast_1d(st["tried"]).tolist()) if "tried" in st else set()
+        rf_base = st["rf_base"] if "rf_base" in st and st["rf_base"].size else None
+        trial = json.loads(str(st["trial"])) if "trial" in st else None
+        if trial is not None:
+            trial["dmap"], trial["rf"] = st["trial_dmap"], st["trial_rf"]
     else:
         frac = start_frac
         base, dmap, r_base, predicted, base_it = None, None, None, 0.0, -1
         tau, step, elapsed = s.tau, s.step, 0.0
         escapes = 0
+        pos = pos_try = problem.start_position
+        banned = set()  # tally positions whose move was rejected, until the tally next moves
+        tried = set()  # tally positions the loop has been at, or tried
+        rf_base = None  # position_response of the base design
+        trial = None  # during a tally trial: the design to return to, and the steps left
+    if moving:
+        fixed = fixed_at(pos)
+        ctx["fixed"] = fixed
+
+    def solve(mode, ids_file, lib_file, log, **kw):
+        if moving:
+            kw["position"] = pos_try
+        return problem.solve(mode, ids_file, lib_file, log, **kw)
+
+    def tally_option(r_now):
+        """(gain in R units, position) of the best tally move within --tally-step, or None.
+
+        The flux map gives the response at each position for the design as it is; a move also
+        empties the column the tally enters, which the δR map prices (first order, for the
+        response where the tally is now, scaled to the new position). The column it leaves gets
+        that material, but is left out: the δR map there is for a response scored in those very
+        cells, which overpriced it by 8-10% on the moderator."""
+        if s.tally_step <= 0:  # held where it is
+            return None
+        rf = rf_base
+        lo, hi = max(0, pos - s.tally_step), min(len(rf) - 1, pos + s.tally_step)
+        pred = r_now * rf / rf[pos]
+        flux_gain = (r_now - pred) if s.minimize else (pred - r_now)
+        void = candidates.index(sn.VOID)
+        gains = np.full(len(rf), -np.inf)
+        for j in range(lo, hi + 1):
+            if j == pos or j in banned:
+                continue
+            there = problem.positions[j]
+            # δ(f -> f') = Σ_c f'_c δR_c, so the entered cells going void is δR_void there
+            corr = dmap[void][there].sum()
+            gains[j] = flux_gain[j] + corr * pred[j] / r_now
+        k = int(np.argmax(gains))
+        best_x = problem.position_x[int(np.argmax(-pred if s.minimize else pred))]
+        if np.isfinite(gains[k]):
+            print(
+                f"  tally at {problem.position_x[pos]:.2f}: best move to "
+                f"{problem.position_x[k]:.2f} {gains[k] / r_now:+.2%} (flux "
+                f"{flux_gain[k] / r_now:+.2%}, material {(gains[k] - flux_gain[k]) / r_now:+.2%})"
+                f"; flux map best at {best_x:.2f}",
+                flush=True,
+            )
+        return (gains[k], k) if np.isfinite(gains[k]) and gains[k] > 0 else None
+
+    def next_tally_trial():
+        """The untried position next to the tally that the flux map rates best, or None."""
+        near = [k for k in (pos - 1, pos + 1) if 0 <= k < len(rf_base) and k not in tried]
+        return (min if s.minimize else max)(near, key=lambda k: rf_base[k], default=None)
 
     def trial_phase(it):
         """Fill each trial region with each candidate; returns (response, frac, name) of the
@@ -591,7 +702,7 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
             def solve_trial(tag):
                 k = slots.pop()
                 try:
-                    return problem.solve(
+                    return solve(
                         "forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log", slot=k
                     )
                 finally:
@@ -601,7 +712,7 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                 responses = list(pool.map(solve_trial, tags))
         else:
             responses = [
-                problem.solve("forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log")
+                solve("forward", out / f"{tag}.npy", out / f"{tag}.h5", out / f"{tag}.log")
                 for tag in tags
             ]
         for t, rt in zip(trials, responses, strict=True):
@@ -634,11 +745,14 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         log = out / f"iter-{it:02d}"
         adjoint = None
         if at_once > 1:  # the adjoint beside the forward; dropped if the step is rejected
-            adjoint = side.submit(
-                problem.solve, "adjoint", ids_file, lib_file, Path(f"{log}-adj.log")
-            )
-        r = problem.solve("forward", ids_file, lib_file, Path(f"{log}-fwd.log"))
+            adjoint = side.submit(solve, "adjoint", ids_file, lib_file, Path(f"{log}-adj.log"))
+        r = solve("forward", ids_file, lib_file, Path(f"{log}-fwd.log"))
         entry = {"iteration": it, "response": r, "tau": tau, "step": step}
+        tally_move = moving and pos_try != pos
+        if moving:
+            entry["tally_at"] = problem.position_x[pos_try]
+            if tally_move:
+                entry["tally_move"] = True
         if ctx["limits"]:
             entry["mass_kg"] = dict(
                 zip(ctx["limits"], (masses(frac, ctx) / 1e3).round(3).tolist(), strict=True)
@@ -668,20 +782,52 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
         if not accepted:
             if adjoint is not None:
                 adjoint.result()  # let it finish before the next solve reuses its files
-            tau, step = tau * s.shrink, step * s.shrink
+            if tally_move:  # the trust region is for material moves; ban this position instead
+                banned.add(pos_try)
+                print(
+                    f"  no tally move to {problem.position_x[pos_try]:.2f} until the tally moves",
+                    flush=True,
+                )
+                pos_try = pos
+            else:
+                tau, step = tau * s.shrink, step * s.shrink
             t0 = time.time()
             frac, moves, predicted = propose(base, dmap, ctx, tau, step * r_base, 1e-6 * r_base)
             describe(moves, predicted, r_base, time.time() - t0)
             entry["rejected"] = True
+            # As after an accepted step that follows a rejection: a small prediction here is
+            # where first order has broken down, not a reason to keep shrinking.
+            if predicted < s.min_gain * r_base:
+                converged = f"predicted gain below {s.min_gain:.2%} of R after a rejection"
+                option = tally_option(r_base) if moving and trial is None else None
+                if option is not None and option[0] >= s.min_gain * r_base:
+                    gain_t, k = option
+                    frac, moves, predicted, pos_try, converged = (
+                        problem.move_tally(base, pos, k),
+                        [],
+                        gain_t,
+                        k,
+                        "",
+                    )
+                    print(f"  tally move to {problem.position_x[k]:.2f} instead", flush=True)
         else:
-            if r_base is not None and entry["ratio"] >= s.expand:
+            if r_base is not None and entry["ratio"] >= s.expand and not tally_move:
                 tau = min(tau * s.grow, s.tau_max)
                 step = min(step * s.grow, s.step_max)
             base, r_base, base_it = frac, r, it
+            if moving:
+                if pos_try != pos:
+                    banned.clear()
+                pos = pos_try
+                tried.add(pos)
+                fixed = fixed_at(pos)
+                ctx["fixed"] = fixed
+                if s.tally_step > 0:
+                    rf_base = np.asarray(problem.position_response(), dtype=float)
             if adjoint is not None:
                 entry["response_adjoint"] = adjoint.result()
             else:
-                entry["response_adjoint"] = problem.solve(
+                entry["response_adjoint"] = solve(
                     "adjoint", ids_file, lib_file, Path(f"{log}-adj.log")
                 )
             t0 = time.time()
@@ -724,7 +870,46 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                 entry["probe"] = True
             elif small >= s.stop_after:
                 converged = f"{small} accepted steps in a row each gained under {s.stop_gain:.1%}"
-        if converged and escapes < s.escapes and problem.trial_regions:
+            option = tally_option(r) if moving and trial is None else None
+            if option is not None and option[0] > predicted and option[0] >= s.min_gain * r:
+                gain_t, k = option
+                frac = problem.move_tally(base, pos, k)
+                moves, predicted, pos_try, converged = [], gain_t, k, ""
+                entry.pop("probe", None)
+                print(
+                    f"  tally move to {problem.position_x[k]:.2f} predicts {gain_t / r:+.2%}, "
+                    f"more than the material step",
+                    flush=True,
+                )
+        returned = False
+        if trial is not None:
+            entry["tally_trial"] = problem.position_x[trial["to"]]
+            if accepted and (r < trial["r_base"] if s.minimize else r > trial["r_base"]):
+                print(
+                    f"  tally trial at {problem.position_x[pos]:.2f}: "
+                    f"{r / trial['r_base']:.4f} x the design it left; going on from here",
+                    flush=True,
+                )
+                trial = None
+            else:
+                trial["left"] -= 1
+                if converged or trial["left"] < 0:
+                    print(
+                        f"  tally trial at {problem.position_x[pos]:.2f}: "
+                        f"{r_base / trial['r_base']:.4f} x the design it left; returning to "
+                        f"iteration {trial['base_it']}",
+                        flush=True,
+                    )
+                    r_base, base_it, pos = trial["r_base"], trial["base_it"], trial["pos"]
+                    tau, step, banned = trial["tau"], trial["step"], set(trial["banned"])
+                    dmap, rf_base = trial["dmap"], trial["rf"]
+                    base = np.load(out / f"iter-{base_it:02d}-frac.npy")
+                    frac, moves, predicted, pos_try = base, [], 0.0, pos
+                    fixed = fixed_at(pos)
+                    ctx["fixed"] = fixed
+                    converged, returned, trial = trial["converged"], True, None
+        # Trial moves were already spent on a design the loop has just returned to.
+        if converged and not returned and escapes < s.escapes and problem.trial_regions:
             escapes += 1
             print(f"  {converged}; trial moves ({escapes}/{s.escapes})", flush=True)
             best = trial_phase(it)
@@ -740,6 +925,21 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
                     converged = ""
                 else:
                     converged += f"; best trial {what} gained {gain:+.2%}"
+        if converged and moving and s.tally_step > 0 and s.tally_trial_steps > 0:
+            k = next_tally_trial()
+            if k is not None:
+                print(
+                    f"  {converged}; trying the tally at {problem.position_x[k]:.2f} with up to "
+                    f"{s.tally_trial_steps} material steps",
+                    flush=True,
+                )
+                trial = dict(r_base=r_base, base_it=base_it, pos=pos, to=k, tau=tau, step=step)
+                trial.update(banned=sorted(banned), left=s.tally_trial_steps, converged=converged)
+                trial.update(dmap=dmap, rf=rf_base)
+                tried.add(k)
+                frac, moves, pos_try = problem.move_tally(base, pos, k), [], k
+                base, dmap, r_base, base_it, predicted = None, None, None, -1, 0.0
+                tau, step, converged = s.tau, s.step, ""
         elapsed += time.time() - t_it
         entry.update(moves=len(moves), next_tau=tau, next_step=step, elapsed=elapsed)
         np.save(out / f"iter-{it + 1:02d}-frac.npy", frac)
@@ -752,6 +952,14 @@ def run(problem: Problem, s: Settings, out: Path) -> list[dict]:
             step=step,
             base_iteration=base_it,
             escapes=escapes,
+            pos=pos,
+            pos_try=pos_try,
+            banned=np.array(sorted(banned), dtype=int),
+            tried=np.array(sorted(tried), dtype=int),
+            rf_base=rf_base if rf_base is not None else np.zeros(0),
+            trial=json.dumps(trial and {k: v for k, v in trial.items() if k not in ("dmap", "rf")}),
+            trial_dmap=trial["dmap"] if trial else np.zeros(0),
+            trial_rf=trial["rf"] if trial else np.zeros(0),
         )
         history.append(entry)
         hist_file.write_text(json.dumps(history, indent=1))

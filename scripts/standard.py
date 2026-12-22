@@ -92,6 +92,7 @@ def cmd_sn(spec, source, args):
         ids=ids,
         library=args.library,
         save_fluxes=args.save_fluxes,
+        tally_at=args.tally_at,
         polar=args.polar,
         azimuthal=args.azimuthal,
         order=args.order,
@@ -141,11 +142,12 @@ def cmd_check(spec, source, args):
         frac = np.load(out / f"iter-{it:02d}-frac.npy")[:, :, 0]
         run = out / f"openmc-{it:02d}"
         windows = None
+        at = hist[it].get("tally_at")
         if args.cadis:
             ids, lib = out / f"iter-{it:02d}.npy", out / f"iter-{it:02d}.h5"
-            windows = std.cadis_windows(spec, source, run, ids, lib, ranks=args.ranks)
+            windows = std.cadis_windows(spec, source, run, ids, lib, ranks=args.ranks, tally_at=at)
         mean, sd = std.ring_check(
-            spec, source, frac, candidates, args.particles, args.batches, run, windows
+            spec, source, frac, candidates, args.particles, args.batches, run, windows, at
         )
         sn_value = hist[it]["response"]
         results[str(it)] = {"openmc": mean, "std": sd, "sn": sn_value}
@@ -162,8 +164,9 @@ def cmd_check(spec, source, args):
         )
 
 
-def draw_section(ax, spec, r, x, rgb):
-    """Cells coloured ``rgb`` [ir, ix, 3] at their positions, mirrored about r = 0."""
+def draw_section(ax, spec, r, x, rgb, tally=None):
+    """Cells coloured ``rgb`` [ir, ix, 3] at their positions, mirrored about r = 0; ``tally``:
+    its box, if moved."""
     from matplotlib.patches import Rectangle
 
     for ir in range(len(r) - 1):
@@ -178,7 +181,7 @@ def draw_section(ax, spec, r, x, rgb):
     for b, c in (
         (L.tube_wall, FIXED["tube wall and cap (SS304)"]),
         (L.cap, FIXED["tube wall and cap (SS304)"]),
-        (L.tally, FIXED["tally"]),
+        (tally or L.tally, FIXED["tally"]),
     ):
         for lo in (b[0], -b[1]):
             ax.add_patch(Rectangle((b[2], lo), b[3] - b[2], b[1] - b[0], fc=c, ec="none"))
@@ -228,8 +231,10 @@ def cmd_plot(spec, source, args):
     for ax, it in zip(axes.flat, its, strict=False):
         f = np.load(run / f"iter-{it:02d}-frac.npy")[:, :, 0]
         used |= {cands[k] for k in range(len(cands)) if f[..., k][free].max() > 0.05}
-        draw_section(ax, spec, r, x, blend(f, cands))
-        resp = next(h["response"] for h in hist if h["iteration"] == it)
+        h_it = next(h for h in hist if h["iteration"] == it)
+        box = std.tally_box(spec, r, x, h_it["tally_at"]) if "tally_at" in h_it else None
+        draw_section(ax, spec, r, x, blend(f, cands), box)
+        resp = h_it["response"]
         ax.set_title(f"iteration {it}: {what} x{resp / r0:.3g}")
         ax.set_xlabel("x (cm)")
         ax.set_ylabel("r (cm), mirrored")
@@ -312,12 +317,13 @@ def cmd_geometry(spec, source, args):
         ax.add_patch(Rectangle((s[2], lo), s[3] - s[2], s[1] - s[0], fc="#d1495b", ec="none"))
     ax.set_xlabel("x (cm)")
     ax.set_ylabel("r (cm), mirrored")
+    what = f"standoff {spec.layout.standoff:g} cm, " if spec.layout.design_slab else ""
     ax.set_title(
-        f"Standard layout ({spec.name}): start design, {len(r) - 1} x {len(x) - 1} mesh cells"
+        f"Standard layout ({spec.name}): start design, {what}{len(r) - 1} x {len(x) - 1} mesh cells"
     )
     handles = [
         Patch(fc=colour(392), label="H2O (design region)"),
-        Patch(fc="white", ec="#999", label="void (tube)"),
+        Patch(fc="white", ec="#999", label="void (fixed)"),
     ]
     handles += [Patch(fc=c, label=n) for n, c in FIXED.items()]
     handles.append(Patch(fc="#d1495b", label="source (beam spot)"))
@@ -356,6 +362,7 @@ def main():
     p.add_argument("--ids", type=Path)
     p.add_argument("--library", type=Path)
     p.add_argument("--save-fluxes", type=Path, metavar="DIR")
+    p.add_argument("--tally-at", type=float, metavar="X", help="the tally in the column at x")
     p = add("design")
     from adjutant.design import add_arguments
 
@@ -369,6 +376,12 @@ def main():
         type=float,
         metavar=("ID", "RADIUS"),
         help="and a core of ID out to RADIUS cm between the cap and the tally",
+    )
+    p.add_argument(
+        "--tally-at",
+        type=float,
+        metavar="X",
+        help="start the tally in the column nearest x; it stays there without --tally-step",
     )
     p.add_argument("--trial-cores", action="store_true", help="add the fixed cores to the trials")
     p.add_argument(

@@ -73,6 +73,9 @@ class Layout:
     tube_radius: float = 2.5  # inside
     wall: float = 0.5  # SS304 wall and end cap
     cell: float = 2.0  # target mesh size: 2 cm matched 1 cm to 1% (moderator, D-D)
+    # Above 0, a wall problem: the design region is only the slab from x = standoff (the source
+    # is at x = 0) to the tally's front face, across the whole radius; the rest is fixed void.
+    standoff: float = 0.0
 
     @property
     def end(self) -> float:
@@ -105,6 +108,15 @@ class Layout:
     @property
     def tally(self):
         return (0.0, self.tally_radius, self.distance, self.distance + self.tally_length)
+
+    @property
+    def design_slab(self):
+        """The design region of a wall problem (standoff > 0), else None: all that is not fixed."""
+        if self.standoff <= 0:
+            return None
+        if not self.wall < self.standoff < self.distance:
+            raise ValueError("the standoff must lie between the end cap and the tally")
+        return (0.0, self.radius, self.standoff, self.distance)
 
 
 @dataclass
@@ -204,13 +216,49 @@ def mesh(layout: Layout):
     map [ir, ix] with water in the design region, and the fixed cells [ir, ix]."""
     L = layout
     boxes = [L.world, L.tube, L.tube_wall, L.cap, L.source, L.tally]
+    if L.design_slab:
+        boxes.append(L.design_slab)
     r = _nodes([v for b in boxes for v in b[:2]], L.cell)
     x = _nodes([v for b in boxes for v in b[2:]], L.cell)
     steel = rz.in_box(r, x, L.tube_wall) | rz.in_box(r, x, L.cap)
     fixed = steel | rz.in_box(r, x, L.tube) | rz.in_box(r, x, L.tally)
+    if L.design_slab:
+        fixed |= ~rz.in_box(r, x, L.design_slab)
     ids = np.where(fixed, sn.VOID, compendium.WATER)
     ids[steel] = SS304
     return r, x, ids, fixed
+
+
+def tally_box(spec: Spec, r, x, at: float | None = None):
+    """The tally box: the layout's, or with ``at`` (an x coordinate) the mesh column containing
+    it, out to the tally radius (a tally moved by the design loop's --tally-step)."""
+    if at is None:
+        return spec.layout.tally
+    j = int(np.searchsorted(x, at)) - 1
+    if not 0 <= j < len(x) - 1:
+        raise ValueError(f"tally position {at} is outside the mesh")
+    return (0.0, spec.layout.tally_radius, float(x[j]), float(x[j + 1]))
+
+
+def tally_positions(spec: Spec, r, x, fixed):
+    """Where --tally-step may put the tally: each mesh column past the end cap whose cells out
+    to the tally radius are all free (apart from the tally's own). Returns the column indices,
+    their centres, the tally mask [ir, ix] at each, and the index of the layout's tally."""
+    L = spec.layout
+    tally0 = rz.in_box(r, x, L.tally)
+    other = fixed & ~tally0
+    rows = sn.cell_centres(r) < L.tally_radius
+    xc = sn.cell_centres(x)
+    cols = [j for j in range(len(xc)) if xc[j] > L.wall and not other[rows, j].any()]
+    masks = []
+    for j in cols:
+        m = np.zeros_like(fixed)
+        m[rows, j] = True
+        masks.append(m)
+    start = next((k for k, m in enumerate(masks) if np.array_equal(m, tally0)), None)
+    if start is None:
+        raise ValueError("the layout's tally is not one mesh column: it cannot move")
+    return cols, [float(xc[j]) for j in cols], masks, start
 
 
 # --- Source ---
@@ -369,12 +417,12 @@ def build_library(spec: Spec, library: Path | None = None) -> None:
     )
 
 
-def response_vector(spec: Spec) -> np.ndarray:
-    """Response per group per unit flux integrated over the tally: its mean over the tally
-    (fissions per U-235 atom per second, or pSv/s)."""
+def response_vector(spec: Spec, box=None) -> np.ndarray:
+    """Response per group per unit flux integrated over the tally (``box``, default the
+    layout's): its mean over the tally (fissions per U-235 atom per second, or pSv/s)."""
     rsp = np.load(spec.response_file)
     scale = 1e-24 if spec.response == "u235-fission" else 1.0  # barns -> cm²
-    return rsp["response"] * scale / rz.volume(spec.layout.tally)
+    return rsp["response"] * scale / rz.volume(box or spec.layout.tally)
 
 
 def source_density(spec: Spec, source: str) -> np.ndarray:
@@ -399,11 +447,15 @@ UNITS = {"u235-fission": "fissions per U-235 atom per s", "dose": "pSv/s"}
 # --- Sn ---
 
 
-def sn_solve(spec, source, mode, ids=None, library=None, save_fluxes=None, **kw) -> dict:
-    """rz.solve on the layout's mesh; ``ids`` defaults to the start design. Call under MPI."""
+def sn_solve(
+    spec, source, mode, ids=None, library=None, save_fluxes=None, tally_at=None, **kw
+) -> dict:
+    """rz.solve on the layout's mesh; ``ids`` defaults to the start design, ``tally_at`` moves
+    the tally (tally_box). Call under MPI."""
     from mpi4py import MPI
 
     r, x, start, _ = mesh(spec.layout)
+    box = tally_box(spec, r, x, tally_at)
     if MPI.COMM_WORLD.rank == 0:
         source_density(spec, source)  # computed once, then read from the cache by every rank
     MPI.COMM_WORLD.Barrier()
@@ -418,8 +470,8 @@ def sn_solve(spec, source, mode, ids=None, library=None, save_fluxes=None, **kw)
         library or spec.library,
         spec.layout.source,
         source_density(spec, source),
-        spec.layout.tally,
-        response_vector(spec),
+        box,
+        response_vector(spec, box),
         spec.void_xs,
         save_fluxes=save_fluxes,
         neutron_groups=int(np.load(spec.response_file)["neutron_groups"]),
@@ -466,12 +518,12 @@ def response_tallies(spec: Spec, cells) -> list:
     return out
 
 
-def read_response(spec: Spec, statepoint: Path, parts: bool = False):
+def read_response(spec: Spec, statepoint: Path, parts: bool = False, box=None):
     """The mean response and its standard deviation (OpenMC already scales by the source
-    strength); with ``parts``, also {particle: (mean, std)}."""
+    strength); with ``parts``, also {particle: (mean, std)}. ``box``: the tally, if moved."""
     import openmc
 
-    k = (1e-24 if spec.response == "u235-fission" else 1.0) / rz.volume(spec.layout.tally)
+    k = (1e-24 if spec.response == "u235-fission" else 1.0) / rz.volume(box or spec.layout.tally)
     each = {}
     with openmc.StatePoint(statepoint) as sp:
         for t in sp.tallies.values():
@@ -532,33 +584,47 @@ def csg_model(spec, source, particles, batches, isotropic=True, windows=None):
     cap = openmc.Cell(name="cap", fill=steel, region=cyl(L.cap))
     tally = openmc.Cell(name="tally", region=cyl(L.tally))
     fixed = [tube, wall, cap, tally]
-    design = openmc.Cell(name="design", fill=water, region=world)
-    for c in fixed:
-        design.region &= ~c.region
-    model = openmc.Model(geometry=openmc.Geometry([*fixed, design]))
+    cells = [*fixed]
+    if L.design_slab:  # water in the slab, void around it
+        design = openmc.Cell(name="design", fill=water, region=cyl(L.design_slab))
+        rest = openmc.Cell(name="void", region=world & ~design.region)
+        for c in fixed:
+            rest.region &= ~c.region
+        cells += [design, rest]
+    else:
+        design = openmc.Cell(name="design", fill=water, region=world)
+        for c in fixed:
+            design.region &= ~c.region
+        cells.append(design)
+    model = openmc.Model(geometry=openmc.Geometry(cells))
     model.materials = openmc.Materials([water, steel])
     model.settings = settings(spec, source, particles, batches, isotropic, windows)
     model.tallies = openmc.Tallies(response_tallies(spec, [tally]))
     return model
 
 
-def ring_check(spec, source, frac, candidates, particles, batches, run_dir, windows=None):
+def ring_check(
+    spec, source, frac, candidates, particles, batches, run_dir, windows=None, tally_at=None
+):
     """OpenMC on the ring model of a design (``frac`` [ir, ix, candidate])."""
     import openmc
 
     r, x, _, _ = mesh(spec.layout)
-    tally = rz.in_box(r, x, spec.layout.tally)
+    box = tally_box(spec, r, x, tally_at)
+    tally = rz.in_box(r, x, box)
     model, cells = rz.ring_model(r, x, frac, candidates, tally)
     model.settings = settings(spec, source, particles, batches, windows=windows)
     model.tallies = openmc.Tallies(response_tallies(spec, cells))
     run_dir.mkdir(parents=True, exist_ok=True)
-    return read_response(spec, model.run(cwd=run_dir))
+    return read_response(spec, model.run(cwd=run_dir), box=box)
 
 
 # --- Running solves from Python (the design loop, CADIS) ---
 
 
-def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log, quiet=False) -> float:
+def run_sn(
+    spec, source, mode, ids_file, lib_file, flux_dir, ranks, log, quiet=False, tally_at=None
+) -> float:
     """scripts/standard.py sn under mpiexec, fluxes saved in ``flux_dir``; returns its estimate.
     ``ids_file`` and ``lib_file`` may be None for the start design and library."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "standard.py"
@@ -569,6 +635,8 @@ def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log, quiet=F
         cmd += ["--ids", str(ids_file)]
     if lib_file is not None:
         cmd += ["--library", str(lib_file)]
+    if tally_at is not None:
+        cmd += ["--tally-at", repr(float(tally_at))]
     t0 = time.time()
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as f:
@@ -582,13 +650,25 @@ def run_sn(spec, source, mode, ids_file, lib_file, flux_dir, ranks, log, quiet=F
     return value
 
 
-def cadis_windows(spec, source, work: Path, ids_file=None, lib_file=None, ranks: int = 12):
+def cadis_windows(
+    spec, source, work: Path, ids_file=None, lib_file=None, ranks: int = 12, tally_at=None
+):
     """CADIS weight windows (adjutant.cadis) for a design: an adjoint solve of it, saved in
     ``work``, turned into OpenMC weight windows."""
     from adjutant import cadis
 
     flux_dir = Path(work) / "adjoint-fluxes"
-    run_sn(spec, source, "adjoint", ids_file, lib_file, flux_dir, ranks, Path(work) / "adjoint.log")
+    run_sn(
+        spec,
+        source,
+        "adjoint",
+        ids_file,
+        lib_file,
+        flux_dir,
+        ranks,
+        Path(work) / "adjoint.log",
+        tally_at=tally_at,
+    )
     r, x, _, _ = mesh(spec.layout)
     importance = cadis.adjoint_scalar(flux_dir / "adjoint_", ranks, r, x)
     vol = np.pi * np.diff(r**2)[:, None] * np.diff(x)[None, :]
@@ -753,6 +833,16 @@ def design_coarse_first(spec: Spec, source: str, args) -> list[dict]:
     r, x, ids, fixed = mesh(spec.layout)
     cr, cx, _, _ = mesh(c.layout)
     f = rz.remap(fc[:, :, 0, :], cr, cx, r, x)
+    tx = best.get("tally_at")  # where --tally-step left the tally, if it moved
+    if not args.tally_step and args.tally_at is not None:
+        tx = args.tally_at  # held: the full column nearest what was asked, not the coarse one
+    if tx is not None:
+        _, xs_, masks, _ = tally_positions(spec, r, x, fixed)
+        new = masks[int(np.argmin(np.abs(np.array(xs_) - tx)))]
+        fixed = (fixed & ~rz.in_box(r, x, spec.layout.tally)) | new
+        ids = ids.copy()
+        ids[new] = sn.VOID
+        print(f"=== the tally is at x = {tx:.2f} after the coarse stage", flush=True)
     for k, cid in enumerate(cand):  # fixed cells exactly as in the full start
         f[fixed, k] = ids[fixed] == cid
     f = quantize(f, args.quantum)
@@ -771,7 +861,9 @@ def design_coarse_first(spec: Spec, source: str, args) -> list[dict]:
         f"(coarse stage used {', '.join(used) if used else 'none'})",
         flush=True,
     )
-    h2 = _design(spec, source, a2, start_frac=f[:, :, None, :], start_candidates=cand)
+    h2 = _design(
+        spec, source, a2, start_frac=f[:, :, None, :], start_candidates=cand, start_tally_x=tx
+    )
     print(
         f"coarse-first: {(t1 + h2[-1].get('elapsed', 0)) / 60:.0f} min "
         f"({t1 / 60:.0f} coarse, {h2[-1].get('elapsed', 0) / 60:.0f} full)",
@@ -789,14 +881,28 @@ def _design(
     flux_name: str | None = None,
     start_frac: np.ndarray | None = None,
     start_candidates: list | None = None,
+    start_tally_x: float | None = None,
 ) -> list[dict]:
     """The loop on ``spec``: trials screened on ``screen_spec`` (default: the coarse model),
-    results in ``out`` (default: design/<name>), starting from ``start_frac`` if given."""
-    from adjutant import dr_rz
+    results in ``out`` (default: design/<name>), starting from ``start_frac`` if given, and
+    the tally starting in the column nearest ``start_tally_x`` (default --tally-at), where it
+    stays unless --tally-step lets it move."""
+    from adjutant import cadis, dr_rz
     from adjutant.design import Problem, Settings, materials, read_library, run
 
     r, x, ids, fixed = mesh(spec.layout)
     ids = start_design(spec, r, x, ids, fixed, args.start, args.start_core)
+    if start_tally_x is None:
+        start_tally_x = getattr(args, "tally_at", None)
+    moving = getattr(args, "tally_step", 0) > 0 or start_tally_x is not None
+    if moving:
+        cols, position_x, tally_masks, start_pos = tally_positions(spec, r, x, fixed)
+        if start_tally_x is not None:
+            start_pos = int(np.argmin(np.abs(np.array(position_x) - start_tally_x)))
+            tally0 = rz.in_box(r, x, spec.layout.tally)
+            fixed = (fixed & ~tally0) | tally_masks[start_pos]
+            ids[tally0] = args.start or compendium.WATER
+            ids[tally_masks[start_pos]] = sn.VOID
     d_r, d_x = np.diff(r), np.diff(x)
     chord = (2 / (1 / d_r[:, None] + 1 / d_x[None, :]))[..., None]
     vol = (np.pi * np.diff(r**2)[:, None] * d_x[None, :])[..., None]
@@ -809,9 +915,32 @@ def _design(
     out = out or spec.source_runs(source) / "design" / args.name
     out.mkdir(parents=True, exist_ok=True)
 
-    def solve(mode, ids_file, lib_file, log, slot=None):
+    here = {}  # the tally position of the latest solves, for the screening of their trials
+
+    def solve(mode, ids_file, lib_file, log, slot=None, position=None):
         fd = flux_dir if slot is None else flux_dir / f"slot-{slot}"
-        return run_sn(spec, source, mode, ids_file, lib_file, fd, args.ranks, log)
+        at = None if position is None else position_x[position]
+        here["x"] = at
+        return run_sn(spec, source, mode, ids_file, lib_file, fd, args.ranks, log, tally_at=at)
+
+    def position_response():
+        """The response at every tally position from the last forward fluxes (mean over the
+        tally of the per-group response times the flux; the units cancel in the loop)."""
+        phi = cadis.adjoint_scalar(fwd, args.ranks, r, x)
+        dens = phi @ np.load(spec.response_file)["response"]  # [ir, ix]
+        v = vol[..., 0]
+        return np.array([(dens * v)[m].sum() / v[m].sum() for m in tally_masks])
+
+    def move_tally(frac, a, b):
+        """The tally from column cols[a] to cols[b]; the material it moves into goes to the
+        cells it leaves."""
+        rows = sn.cell_centres(r) < spec.layout.tally_radius
+        new = frac.copy()
+        new[rows, cols[a]] = frac[rows, cols[b]]
+        void = np.zeros(frac.shape[-1])
+        void[problem.candidates.index(sn.VOID)] = 1.0
+        new[rows, cols[b]] = void
+        return new
 
     def dr_map(ids_, xs):
         sens = dr_rz.sensitivities(fwd, adj, args.ranks, r, x)
@@ -865,6 +994,7 @@ def _design(
             ranks or args.ranks,
             work / f"{tag}.log",
             quiet=True,
+            tally_at=here.get("x"),
         )
 
     def screen_many(jobs):
@@ -910,6 +1040,12 @@ def _design(
         start_frac=start_frac,
         solves_at_once=SOLVES_AT_ONCE,
     )
+    if moving:
+        problem.positions = [m[..., None] for m in tally_masks]
+        problem.position_x = position_x
+        problem.start_position = start_pos
+        problem.position_response = position_response
+        problem.move_tally = move_tally
     (out / "problem.json").write_text(
         json.dumps({"problem": spec.name, "source": source, "objective": spec.objective}, indent=1)
     )

@@ -7,7 +7,8 @@ tally). Each runs with a D-D or a D-T source. This log covers the setup, the acc
 (which turned up three errors, two of which had been cancelling), the first four design
 runs, and the work on the D-T shield that followed: trial moves to escape a local optimum, and
 the finding that P3 scattering is not enough for 14 MeV neutrons in tungsten, and a
-coarse-first loop that reaches the same shield in half the time.
+coarse-first loop that reaches the same shield in half the time. Last, the moderator's tally
+became free to move, which more than doubled its D-D fission rate (Section 7).
 
 Code: `adjutant/standard.py` (layout, library, Sn, design, OpenMC check), `scripts/standard.py`
 (command line), `adjutant/cadis.py` (weight windows), `adjutant/gammalib.py` (gamma data).
@@ -460,10 +461,93 @@ So the loop now runs, by default (`SOLVES_AT_ONCE = 2` in `adjutant/standard.py`
 - **the full solves of a trial phase two at a time,** each with its own flux directory
   (`slot-0`, `slot-1`), so they no longer overwrite the design's forward fluxes.
 
-This has been checked with stand-in solvers (the adjoint starts with the forward, the trials
-alternate between the two slots, `--sequential` gives the old order), not yet on a real run.
+This was checked with stand-in solvers (the adjoint starts with the forward, the trials
+alternate between the two slots, `--sequential` gives the old order). The runs of Section 7
+used it without trouble, but no run has been repeated with and without it to time the saving.
 
-## 7. Open points
+## 7. Moving the tally (D-D moderator)
+
+The tally's distance from the source, 20 cm to its front face, was a choice. For a moderator it
+need not be fixed: the sample goes wherever the thermal flux is highest. With `--tally-step N`
+the loop now chooses the position along the axis together with the materials. The world keeps
+its size, so every position gets the same room for material.
+
+### 7.1 Method
+
+The tally is void and infinitely dilute, so it does not disturb the flux. One forward solve
+therefore gives the response at every position for the materials as they are. After each accepted
+step the loop compares the best tally move within N mesh columns with the material proposal and
+takes whichever predicts more. A move puts the material of the column the tally enters into the
+column it leaves. The predicted gain is the flux at the new position plus the δR of emptying the
+entered column. The next forward solve accepts or rejects it, as for any step; a rejected
+position is banned until the tally moves.
+
+**Tally trials.** A move can lose at first and still win once the materials have adapted. So
+before it stops, the loop also moves the tally to each neighbouring column it has not been in,
+whatever that does to the response, and gives it up to 4 material steps
+(`--tally-trial-steps`). If the response passes that of the design it left, the loop goes on
+from there; if not, it goes back.
+
+`--tally-at X` starts the tally in the column nearest X. Without `--tally-step` it stays there.
+
+### 7.2 Runs
+
+All D-D, coarse-first, from water unless noted. OpenMC with CADIS windows.
+
+| Run | Tally | Final position | OpenMC, 10⁻¹³ /s | Sn vs OpenMC | Time |
+|---|---|---|---|---|---|
+| `loop-dd-cf` | fixed (Section 6.6) | 21 cm | 1.551 ± 0.08% | +1.1% | 46 min |
+| `loop-dd-tally` | moving, first version | 5.38 cm | 3.367 ± 0.07% | +3.6% | 136 min |
+| `loop-dd-tally2` | moving, loop fixes | 5.38 cm | 3.354 ± 0.06% | +3.9% | 38 min |
+| `loop-dd-tally-be` | moving, from beryllium | 5.38 cm | 3.356 ± 0.05% | +3.8% | 44 min |
+| **`loop-dd-tally3`** | moving, with tally trials | **3.43 cm** | **3.487 ± 0.07%** | +3.8% | 73 min |
+| `loop-dd-at10` | held | 9.28 cm | 2.728 ± 0.07% | +2.9% | 33 min |
+| `loop-dd-at5.38` | held | 5.38 cm | 3.359 ± 0.05% | +3.9% | 33 min |
+| `loop-dd-at3.43` | held | 3.43 cm | 3.469 ± 0.05% | +4.3% | 33 min |
+| `loop-dd-at1.48` | held | 1.48 cm | 2.549 ± 0.07% | +3.2% | 25 min |
+
+Positions are the centre of the tally's mesh column.
+
+![Figure 12](img/standard-moderator-tally-mix.png)
+
+*Figure 12: material mix of the final D-D designs on a section through the axis, with the tally
+fixed at 21 cm (left) and free to move (right). The tally is outlined.*
+
+- **Moving the tally raises the rate ×2.25** over the design with it fixed at 21 cm.
+- **The design becomes simpler.** With the tally at 21 cm, the loop built a void cavity lined
+  with D₂O to carry neutrons to it. At 3.43 cm the cavity is gone: a polyethylene jacket a few
+  centimetres thick surrounds the tally, inside a BeO reflector with polyethylene at its edge.
+- **3.43 cm is the best column tested.** The columns on either side, optimized with the tally
+  held there, are 27% (1.48 cm) and 4% (5.38 cm) lower.
+- **The beryllium start is the check on the materials.** It took a different route to 5.38 cm
+  and ended at the same rate as the water start (+0.06%), with nearly the same material: within
+  12 cm of the source 1% of the volume differs. `loop-dd-at5.38` is not an independent check,
+  because the moving run slid the tally through plain water first, so both had the same coarse
+  stage.
+
+### 7.3 What went wrong on the way
+
+- **Pricing moves on flux alone** (`loop-dd-tally`). The loop proposed 3.43 cm eight times,
+  each predicting +5 to +8%, and each solve came out lower, by up to 6%. Emptying the entered column
+  is now priced with the δR map. Pricing the refilled column as well was worse: the map there is
+  for a response scored in those very cells, and it added 8–10% to moves on the full model.
+- **No stop after a rejection** (`loop-dd-tally`). Once a rejected step was followed by a
+  proposal worth almost nothing, the loop kept halving the trust region until it ran out of
+  iterations. It now stops there.
+- **Judging a move too soon** (`loop-dd-tally2`, `loop-dd-tally-be`). Both stopped at 5.38 cm.
+  Holding the tally at 3.43 cm gave 3.4% more, which showed the loop had stopped short, and led
+  to the tally trials. In `loop-dd-tally3` the response dropped 5.7% on moving to 3.43 cm and
+  passed the old design on the second material step. The trial at 1.48 cm dropped 35%, was still
+  27% down after its steps, and was dropped. The full run held there converged to the same Sn
+  rate as the trial had reached, so four steps were enough.
+- **The coarse model points the wrong way near the cap.** Its columns are 4 cm wide, so a tally
+  against the cap is twice as long as the real one, and it rates that position 17% below the
+  next. The coarse stage ended at 6.35 cm in every moving run, and the full stage made the last
+  moves.
+
+The tally trials cost time: 73 minutes against 38, about 11 of them on the failed 1.48 cm trial.
+
+## 8. Open points
 
 - **Is ×0.097 the D-T optimum?** The trial moves only try one material swap or one region at a
   time; the bands never helped. Two swaps at once, or trials built from the δR map, might find
@@ -471,15 +555,20 @@ alternate between the two slots, `--sequential` gives the old order), not yet on
 - **Sn is about 6% low on the final shields** (−5.5% on D-D at P3, −6.3% on D-T at P5). 1 cm
   cells would close most of it (Section 6.3) at about 4 times the cost, which suits a check of a
   final design better than the whole loop.
-- **Solves at once is untested on a real run** (Section 6.8); a D-T shield rerun should give
-  the same design as `loop-dt-cf3` in less time.
+- **Solves at once has run but not been timed against a run without it** (Section 6.8); a D-T
+  shield rerun should give the same design as `loop-dt-cf3` in less time.
+- **The moving tally** (Section 7) has only been run on the D-D moderator. D-T neutrons need
+  more slowing down, so their best position is probably further out. It moves in mesh columns
+  of about 2 cm, and a real sample would absorb neutrons, which the model ignores.
+- **The coarse model misplaces a tally near the cap** (Section 7.3): the full stage has to
+  correct it.
 - **The moderator's cheaper finish** is estimated from logs, not rerun (Section 6.7).
 - **The other three runs have no escapes yet,** and the D-D shield was run at P3. The moderator
   probably does not need P5 (0.08% on the start), but its designs have not been checked.
 - **The moderator's D-T start is 2.5% high** (Section 4.5), and its final design 2.3% high.
 - **No room return** (vacuum boundary), which favours empty space in both problems.
 
-## 8. Commands
+## 9. Commands
 
     S="python scripts/standard.py"
     $S moderator source --source DD          # beam-target source (once per source)
@@ -489,6 +578,10 @@ alternate between the two slots, `--sequential` gives the old order), not yet on
     $S moderator design --source DD --name loop-dd       # the loop (resumable)
     $S moderator check --source DD --name loop-dd --iteration 15 --cadis
     $S moderator plot --source DD --name loop-dd --iterations 0 4 5 6 7 15
+    $S moderator design --source DD --name loop-dd-tally3 --coarse-first --escapes 5 \
+        --tally-step 1                       # the tally free to move (Section 7)
+    $S moderator design --source DD --name loop-dd-at3.43 --coarse-first --escapes 5 \
+        --tally-at 3.43                      # and held in one place
     $S shield geometry                       # Figure 1
     $S shield design --source DT --name loop-dt-p5 --escapes 5   # with trial moves (Section 6)
     $S shield design --source DT --name loop-dt-cf3 --coarse-first --escapes 5   # Section 6.7
