@@ -29,11 +29,14 @@ from adjutant import standard as std  # noqa: E402
 NAMES = {
     0: "void",
     4: "air",
+    7: "Al2O3",
     13: "Al",
     25: "Be",
     27: "BeO",
+    28: "Bi",
     41: "B",
     42: "B4C",
+    55: "Cd",
     69: "graphite",
     87: "barite concrete",
     90: "colemanite concrete",
@@ -44,10 +47,12 @@ NAMES = {
     172: "Fe",
     189: "Pb",
     196: "LiH",
+    227: "Ni",
     274: "borated PE",
     275: "PE",
     324: "borated SS",
     331: "SS304",
+    362: "Ti",
     364: "TiH2",
     369: "W",
     391: "D2O",
@@ -55,6 +60,14 @@ NAMES = {
     406: "Zircaloy",
     409: "ZrH2",
     1001: "Li-PE",
+    1002: "AlF3",
+    1003: "MgF2",
+    1004: "CaF2",
+    1005: "TiF3",
+    1006: "LiF (Li-6)",
+    1007: "Li2CO3 (Li-6)",
+    1008: "borated PE 5%",
+    1009: "PTFE",
 }
 COLOURS = {  # caribu's plots' colours where they share a material
     392: "#257de0",  # H2O, blue
@@ -79,6 +92,17 @@ COLOURS = {  # caribu's plots' colours where they share a material
     101: "#5b4636",  # magnetite concrete, dark brown
     196: "#7fd1e8",  # LiH, pale blue
     324: "#8a94a6",  # borated stainless steel, grey blue
+    13: "#b9c4cf",  # Al, light grey
+    7: "#7a9cc6",  # Al2O3, dull blue
+    28: "#c77dff",  # Bi, lilac
+    55: "#111111",  # Cd, black
+    362: "#d4a017",  # Ti, gold
+    1002: "#4cc9b0",  # AlF3, turquoise
+    1003: "#2d6a4f",  # MgF2, deep green
+    1004: "#a3b18a",  # CaF2, sage
+    1005: "#e9c46a",  # TiF3, sand
+    1006: "#ff8fa3",  # LiF, rose
+    1009: "#f4a6d7",  # PTFE, light pink
 }
 OTHER = "#9c9c9c"
 FIXED = {"tube wall and cap (SS304)": "#334155", "tally": "#edae49"}

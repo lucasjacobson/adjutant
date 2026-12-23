@@ -1,15 +1,16 @@
 """Material compendium: the candidates for δR, and the materials of the test problems' base
 designs.
 
-Entries are from the PNNL Compendium of Material Composition Data for Radiation Transport
-Modeling (PNNL-15870 Rev. 2), with that document's densities, and their IDs are the compendium's
-entry numbers, except two that the compendium does not have: 501, the U-235 of caribu's target,
-and 1001, lithium-loaded polyethylene (polyethylene with 7.5 wt% LiF, its lithium 95% Li-6; made
-here by weight, ``_by_weight``). Most entries are nuclide atom fractions; those added for the
-shield and wall problems (42 boron carbide, 87 barite concrete, 90 colemanite-baryte concrete,
-101 magnetite concrete, 189 lead, 196 lithium hydride, 324 borated stainless steel, 331 stainless
-steel 304, 364 titanium hydride, 369 tungsten, 409 zirconium hydride) are the compendium's
-element atom fractions expanded with natural abundances (``_nuclides``).
+Entries are from the PNNL Compendium of Material Composition Data for Radiation Transport Modeling
+(PNNL-15870 Rev. 2), with that document's densities, and their IDs are the compendium's entry
+numbers, except those that the compendium does not have: 501, the U-235 of caribu's target; 1001,
+lithium-loaded polyethylene (polyethylene with 7.5 wt% LiF, its lithium 95% Li-6; made here by
+weight, ``_by_weight``); and 1002-1009, the fluorides, lithium carbonate, borated polyethylene and
+PTFE of the BNCT problem. Most entries are nuclide atom fractions; those added for the shield and
+wall problems (42 boron carbide, 87 barite concrete, 90 colemanite-baryte concrete, 101 magnetite
+concrete, 189 lead, 196 lithium hydride, 324 borated stainless steel, 331 stainless steel 304, 364
+titanium hydride, 369 tungsten, 409 zirconium hydride) are the compendium's element atom fractions
+expanded with natural abundances (``_nuclides``).
 
 Each problem picks its candidates for δR from this compendium (its library.py).
 """
@@ -359,6 +360,57 @@ _DATA: dict[int, tuple[str, float, dict[str, float], tuple[str, ...]]] = {
         ),
         (),
     ),
+    # BNCT (problems/bnct): moderators, filters and liners. Lithium is 95% Li-6, as in 1001.
+    7: (
+        "Aluminum Oxide",
+        3.97,
+        _nuclides({"Al": 0.4, "O": 0.6}),
+        ("c_Al_in_Al2O3", "c_O_in_Al2O3"),
+    ),
+    28: ("Bismuth", 9.747, {"Bi209": 1.0}, ()),
+    55: ("Cadmium", 8.65, _nuclides({"Cd": 1.0}), ()),
+    99: (
+        "Concrete, M-1",
+        4.5,
+        _nuclides(
+            {
+                "H": 0.244687,
+                "B": 0.025664,
+                "O": 0.206175,
+                "Mg": 0.054542,
+                "Cl": 0.018261,
+                "Ca": 0.008461,
+                "Mn": 0.001683,
+                "Fe": 0.440527,
+            }
+        ),
+        ("c_H_in_H2O",),
+    ),
+    227: ("Nickel", 8.902, _nuclides({"Ni": 1.0}), ()),
+    362: ("Titanium", 4.54, _nuclides({"Ti": 1.0}), ()),
+    1002: ("Aluminum Fluoride (AlF3)", 3.1, _nuclides({"Al": 0.25, "F": 0.75}), ()),
+    1003: (
+        "Magnesium Fluoride (MgF2)",
+        3.148,
+        _nuclides({"Mg": 1 / 3, "F": 2 / 3}),
+        ("c_Mg_in_MgF2", "c_F_in_MgF2"),
+    ),
+    1004: ("Calcium Fluoride (CaF2)", 3.18, _nuclides({"Ca": 1 / 3, "F": 2 / 3}), ()),
+    1005: ("Titanium Fluoride (TiF3)", 3.4, _nuclides({"Ti": 0.25, "F": 0.75}), ()),
+    1006: ("Lithium Fluoride (Li-6)", 2.54, _nuclides({"Li6": 0.475, "Li7": 0.025, "F": 0.5}), ()),
+    1007: (
+        "Lithium Carbonate (Li-6)",
+        2.08,
+        _nuclides({"Li6": 0.95 / 3, "Li7": 0.05 / 3, "C": 1 / 6, "O": 0.5}),
+        (),
+    ),
+    1008: (
+        "Borated Polyethylene (5 wt% B)",
+        0.95,
+        _by_weight({"H": 0.95 * _PE_H, "C": 0.95 * (1 - _PE_H), "B": 0.05}),
+        ("c_H_in_CH2",),
+    ),
+    1009: ("PTFE", 2.25, _nuclides({"C": 1 / 3, "F": 2 / 3}), ("c_C_in_CF2", "c_F_in_CF2")),
     364: ("Titanium Hydride", 3.75, _nuclides({"H": 0.666667, "Ti": 0.333333}), ()),
     369: ("Tungsten", 19.3, _nuclides({"W": 1.0}), ()),
     409: (

@@ -100,7 +100,8 @@ ruff check --fix . && ruff format .       # fix everything
     groups, coupled to the neutron groups for a dose that includes capture gammas.
   - `cadis.py`: CADIS weight windows for OpenMC from the Sn adjoint, as ADVANTG makes them.
   - `materials.py`: the material compendium, PNNL Compendium entries by their PNNL number, plus
-    two made here (501, caribu's U-235; 1001, polyethylene with 7.5 wt% LiF, 95% Li-6).
+    those made here (501, caribu's U-235; 1001, polyethylene with 7.5 wt% LiF, 95% Li-6; 1002 to
+    1009, fluorides, lithium compounds and borated polyethylene for BNCT).
     `candidates(ids)` gives a problem its candidate list.
 - `problems/`: test problems, each an OpenMC model with scripts to run it; outputs go in its
   `runs/` (gitignored). Each is described in its `model.py`.
@@ -144,6 +145,9 @@ ruff check --fix . && ruff format .       # fix everything
   - `shield/`: a Cf-252 source, a water shield the loop redesigns, and the neutron dose rate in
     a detector behind it, lowered (r-z only). See [docs/shield-log.md](docs/shield-log.md),
     section 6, for the commands.
+  - `bnct/`: a beam shaping assembly for an 18 MeV p-Be source (r-z): the epithermal flux at the
+    patient opening, raised within limits on fast dose, gamma dose, thermal flux and direction. See
+    [docs/bnct-log.md](docs/bnct-log.md), section 7, for the commands.
 - `local/`: gitignored scratch space. Code in it can `import adjutant`.
 
 ## Status
@@ -368,6 +372,12 @@ The full record of what was run, what was tried and why, is in
   halves Sn's difference from OpenMC on the moving-tally designs (to 1.4%) and the design runs
   took 45-55 min instead of 70-73. The designs gained under 1%: 3.50e-13 for D-D with the tally
   at 3.5 cm, 3.55e-13 for D-T at 5.5 cm. Use it for moderator work.
+- **BNCT** (`problems/bnct`): several limits at once, each with its own adjoint and price. As
+  turned parts the design gives 1.23e9 n/cm²-s of epithermal flux in OpenMC and meets all five
+  limits, with the 2021 source; the start gave 9.84e8 and was 16% over on fast dose. With
+  beam-target's harder source it is 27% over on fast dose, and which source is right is open. A
+  penalty on mixed cells, raised in steps, made the design whole materials at little cost; rounding
+  did not. See [docs/bnct-log.md](docs/bnct-log.md).
 - **Next:** a shield of least mass for a dose limit; a
   D-T shield rerun to time solves at once; the 2.5% moderator D-T gap; Sn about 6% low on the
   final shields (1 cm cells would close most of it); escapes for the other three runs; a room-return boundary; make the
