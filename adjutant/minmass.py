@@ -46,6 +46,11 @@ narrower than NARROW are joined to their neighbour and change together.
 Mixing: a design has to end in whole materials, so a component's mass counts
 f ρ (1 + κ (1 - f)) at volume fraction f: a mixture, with void too, weighs more in the loop than it
 does. κ rises through KAPPAS, each stage run until steps stop paying.
+
+Early check: a long run on a model that is wrong for the problem is wasted (the D-T wall's coarse
+model reads doses about 3 times too low). So a search after --check-after accepted steps, and
+layers on its first shape, run a short OpenMC check and stop if the peak dose is off by more than
+CHECK_LIMIT.
 """
 
 import argparse
@@ -70,6 +75,9 @@ KAPPAS = (0.0, 0.3, 0.6, 1.0, 1.5)
 QUANTUM = 0.01  # volume fraction resolution
 TOLERANCE = 0.01  # ln(D_max / limit) counted as meeting the limit
 OVERSHOOT = 0.15  # most a step may raise ln(D_max / limit) above the limit
+CHECK_LIMIT = 0.3  # |ln(OpenMC / Sn)| of the peak dose at which the early check stops a run
+CHECK_BATCHES = 10  # of the early check
+SLOPE_AZIMUTHAL = 16  # azimuthal directions of the layers' slope solves on the coarse model
 PRICE = 0.1  # least μ in the merit: about what a factor e in dose costs, x the reference mass
 
 
@@ -111,6 +119,7 @@ class Model:
     ranks: int = 12
     tol: float = 1e-6
     nodes: tuple | None = None
+    azimuthal: int | None = None  # directions, if not the problem's
     pure: dict = field(init=False)
     candidates: list = field(init=False)
 
@@ -192,6 +201,8 @@ class Model:
 
     def _extra(self, tag):
         extra = ["--tol", self.tol]
+        if self.azimuthal:
+            extra += ["--azimuthal", self.azimuthal]
         if self.nodes is not None:
             f = self.out / f"{tag}-nodes.npz"
             np.savez(f, r=self.r, x=self.x)
@@ -389,6 +400,7 @@ def search(model: Model, start: np.ndarray, ref: dict, args) -> list[dict]:
 
     over = record(0, base, doses)
     tau, step, it = args.tau, args.step, 0
+    accepted, checked = 0, args.check_after <= 0
     for kappa in KAPPAS:
         grad = None
         small = rejects = 0
@@ -396,6 +408,9 @@ def search(model: Model, start: np.ndarray, ref: dict, args) -> list[dict]:
             if it >= args.iterations:
                 break
             if grad is None:
+                if not checked and accepted >= args.check_after:
+                    checked = True
+                    early_check(model, base, doses, "early", args)
                 grad, off = model.gradient(base, doses, f"iter-{it:03d}-base")
                 if off > 0.03:
                     print(f"  adjoint and forward differ by {off:.1%}", flush=True)
@@ -423,6 +438,7 @@ def search(model: Model, start: np.ndarray, ref: dict, args) -> list[dict]:
             good = error < 0.3 * step
             if ok:
                 base, doses, over, grad = new, new_doses, new_over, None
+                accepted += 1
                 small = small + 1 if gain < args.stop_gain and new_over < TOLERANCE else 0
                 rejects = 0
                 if good:
@@ -482,14 +498,16 @@ def run_openmc(
     return out
 
 
-def check(model: Model, frac, tag, particles, batches, threads=None) -> dict:
+def check(model: Model, frac, tag, particles, batches, threads=None, doses=None) -> dict:
     """OpenMC on a design's ring model: each segment's mean dose rate and its standard deviation
     (pSv/s). Weight windows from an adjoint that weights each segment by 1 / its Sn dose
-    (forward-weighted CADIS), so that all are scored about equally well."""
+    (forward-weighted CADIS), so that all are scored about equally well. ``doses``: the design's
+    Sn doses, if already solved."""
     from adjutant import cadis
 
     spec, r, x = model.spec, model.r, model.x
-    doses = model.forward(frac, tag)
+    if doses is None:
+        doses = model.forward(frac, tag)
     model.adjoint(frac, 1 / doses, tag)
     importance = cadis.adjoint_scalar(model.flux_dir / "adjoint_", model.ranks, r, x)
     target = cadis.target_weights(
@@ -516,6 +534,30 @@ def check(model: Model, frac, tag, particles, batches, threads=None) -> dict:
     out.update(sn=doses.tolist(), mass=model.mass(frac))
     (model.out / f"openmc-{tag}.json").write_text(json.dumps(out, indent=1))
     return out
+
+
+def early_check(model: Model, frac, doses, tag, args, margin=0.0) -> None:
+    """Stop the run if OpenMC's peak dose on this design is not within CHECK_LIMIT of Sn's (times
+    exp(``margin``), the correction in use). The check is kept as openmc-<tag>.json."""
+    t0 = time.time()
+    np.save(model.out / f"{tag}-frac.npy", frac)
+    np.savez(model.out / f"{tag}-nodes.npz", r=model.r, x=model.x)
+    res = check(model, frac, tag, args.particles, CHECK_BATCHES, args.threads, doses)
+    mean, std_ = np.array(res["mean"]), np.array(res["std"])
+    k = int(mean.argmax())
+    ratio = mean[k] / peak(doses * np.exp(margin))
+    off = abs(math.log(ratio))
+    print(
+        f"  early check: OpenMC / Sn {ratio:.2f} +/- {ratio * std_[k] / mean[k]:.2f} "
+        f"at the peak ({(time.time() - t0) / 60:.1f} min)",
+        flush=True,
+    )
+    if off > CHECK_LIMIT:
+        raise SystemExit(
+            f"stopped: this model's peak dose is off by a factor {math.exp(off):.2f}. Use a "
+            f"better model, or layers --correct {model.out / f'openmc-{tag}.json'}; "
+            "--check-after 0 runs without this check."
+        )
 
 
 # --- Command line ---
@@ -565,6 +607,12 @@ def report_check(name, res, bare, factor):
     )
 
 
+TOL_HELP = (
+    "of the solves. Do not loosen it: against 1e-8, doses of two thick D-T walls were up to 2.5%% "
+    "and 10%% low at 1e-6, and on the first 6%% at 1e-5 and 28%% at 1e-4"
+)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("problem")
@@ -575,7 +623,7 @@ def main():
     ap.add_argument("--start", type=int, help="fill the design region with this at the start")
     ap.add_argument("--resume", type=Path, help="or start from this design (NAME-frac.npy)")
     ap.add_argument("--ranks", type=int, default=12)
-    ap.add_argument("--tol", type=float, default=1e-6, help="of the solves; 1e-4 for a search")
+    ap.add_argument("--tol", type=float, default=1e-6, help=TOL_HELP)
     ap.add_argument("--flux-dir", type=Path, default=Path.home() / "adjutant-scratch")
     ap.add_argument("--iterations", type=int, default=100)
     ap.add_argument("--per-stage", type=int, default=30, help="most iterations at one kappa")
@@ -592,6 +640,19 @@ def main():
     ap.add_argument("--workers", type=int, default=layers.WORKERS, help="layers: solves at once")
     ap.add_argument(
         "--coarse-slopes", action="store_true", help="layers: slopes from the coarse model"
+    )
+    ap.add_argument(
+        "--slope-azimuthal",
+        type=int,
+        help=f"layers: azimuthal directions of the slope solves (coarse model: {SLOPE_AZIMUTHAL}; "
+        "full: the problem's)",
+    )
+    ap.add_argument(
+        "--check-after",
+        type=int,
+        default=5,
+        help="search: accepted steps before the early OpenMC check (layers: checks its start); "
+        "0 for none",
     )
     ap.add_argument("--margin", type=float, default=0.0, help="layers: ln(limit / dose) to keep")
     ap.add_argument(
@@ -666,7 +727,16 @@ def main():
             margin = margin + np.log(np.array(seen["mean"]) / np.array(seen["sn"]))
         if args.coarse_slopes and not args.coarse:
             c = std.coarse_spec(spec, source)
-            slope_model = Model(c, source, out / "slopes", flux_dir / "slopes", args.ranks, 1e-5)
+            slope_model = Model(
+                c, source, out / "slopes", flux_dir / "slopes", args.ranks, args.tol
+            )
+        on_coarse = args.coarse or slope_model is not None
+        slope_azimuthal = args.slope_azimuthal or (SLOPE_AZIMUTHAL if on_coarse else None)
+
+        def verify(frac, doses):
+            if args.check_after > 0:
+                early_check(model, frac, doses, f"{args.save_as}-early", args, margin)
+
         s, frac, doses, _ = layers.tune(
             model,
             shape,
@@ -676,6 +746,8 @@ def main():
             args.iterations,
             args.save_as,
             slope_model,
+            slope_azimuthal,
+            verify,
         )
         np.save(out / f"{args.save_as}-frac.npy", frac)
         np.savez(out / f"{args.save_as}-nodes.npz", r=model.r, x=model.x)

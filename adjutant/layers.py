@@ -8,9 +8,12 @@ search's mesh: the solver's mesh gets a plane at every face.
 ``fit`` reads a search's design this way, keeping each layer's volume. ``tune`` then moves the
 faces. With a dozen dimensions left, their slopes are cheapest and most reliable as differences:
 each dimension is moved by DELTA and the design solved, WORKERS at a time, which gives the change of
-ln D for every segment. (Slopes from the δR map cost about as much, one adjoint per zone, and were
-too low for the side segments.) A small linear program picks the moves that cut mass most while
-every segment stays at or below the limit. A step is kept if it lowers
+ln D for every segment. The unmoved design is solved again beside them, on as many ranks: at the
+default tolerance the rank count alone moved a thick D-T wall's doses by up to 8.5%, more than most
+of the moves did. On the coarse model all of these use fewer azimuthal directions, which changed
+the slopes by 0.7%. (Slopes from the δR map cost about as much, one adjoint per
+zone, and were too low for the side segments.) A small linear program picks the moves that cut mass
+most while every segment stays at or below the limit. A step is kept if it lowers
 
     mass / M_ref + PRICE max(0, ln(D_max / limit) + margin),
 
@@ -170,42 +173,64 @@ def fit(model, frac, materials, steps: int) -> Shape:
     return Shape(layers)
 
 
-def differences(model, shape: Shape, doses, tag: str):
+def differences(model, shape: Shape, tag: str, azimuthal: int | None = None):
     """d ln D / dv [segment, entry] and d mass / dv [entry] (kg/cm) by moving each dimension of
-    ``shape``, whose segment doses are ``doses`` on this model."""
+    ``shape``, solved alongside. ``azimuthal``: directions of the solves, if not the model's."""
     lo, hi = shape.bounds(model.spec.layout)
     a, b = shape.rows()
     m0 = model.mass(shape.place(model))
     free = list(range(WORKERS))
 
+    def solve(v, name):
+        w = free.pop()
+        try:
+            m = copy.copy(model)
+            m.flux_dir, m.ranks = model.flux_dir / f"slope-{w}", WORKER_RANKS
+            m.azimuthal = azimuthal or model.azimuthal
+            frac = shape.at(v).place(m)
+            return np.log(m.forward(frac, name)), m.mass(frac)
+        finally:
+            free.append(w)
+
     def one(i):
-        out = 0.0, 0.0
         for d in (DELTA, -DELTA):
             v = shape.v.copy()
             v[i] += d
             if lo[i] <= v[i] <= hi[i] and np.all(a @ v <= b + 1e-9):
                 break
         else:
-            return np.zeros(len(doses)), 0.0
-        w = free.pop()
-        try:
-            m = copy.copy(model)
-            m.flux_dir, m.ranks = model.flux_dir / f"slope-{w}", WORKER_RANKS
-            frac = shape.at(v).place(m)
-            out = np.log(m.forward(frac, f"{tag}-d{i}") / doses) / d, (m.mass(frac) - m0) / d
-        finally:
-            free.append(w)
-        return out
+            return None
+        return d, *solve(v, f"{tag}-d{i}")
 
     with ThreadPoolExecutor(WORKERS) as pool:
+        base = pool.submit(solve, shape.v, f"{tag}-base")
         got = list(pool.map(one, range(shape.v.size)))
-    return np.array([g for g, _ in got]).T, np.array([m for _, m in got])
+    ref = base.result()[0]
+    dp, dm = np.zeros((len(ref), shape.v.size)), np.zeros(shape.v.size)
+    for i, g in enumerate(got):
+        if g is not None:  # else: no room to move this one either way
+            d, ln_dose, mass = g
+            dp[:, i], dm[i] = (ln_dose - ref) / d, (mass - m0) / d
+    return dp, dm
 
 
-def tune(model, shape, lim, m_ref, margin, iterations, name, slope_model=None):
+def tune(
+    model,
+    shape,
+    lim,
+    m_ref,
+    margin,
+    iterations,
+    name,
+    slope_model=None,
+    slope_azimuthal=None,
+    verify=None,
+):
     """Move the faces for the least mass with every segment at or below ``lim`` exp(-margin)
     (``margin``: a number, or one per segment, such as ln(OpenMC / Sn) to correct a cheap model),
-    then round the dimensions. Returns the shape, its design, its segment doses and the history."""
+    then round the dimensions. ``slope_azimuthal``: directions of the slope solves (differences);
+    ``verify(design, doses)`` is called on the starting shape, before any slopes. Returns
+    the shape, its design, its segment doses and the history."""
     from scipy.optimize import linprog
 
     t0, history = time.time(), []
@@ -232,21 +257,22 @@ def tune(model, shape, lim, m_ref, margin, iterations, name, slope_model=None):
             flush=True,
         )
 
-    def slopes_at(s, doses, tag):
+    def slopes_at(s, tag):
         if slope_model is None:
-            return differences(model, s, doses, tag)
-        frac = s.place(slope_model)
-        return differences(slope_model, s, slope_model.forward(frac, f"{tag}-c"), f"{tag}-c")
+            return differences(model, s, tag, slope_azimuthal)
+        return differences(slope_model, s, f"{tag}-c", slope_azimuthal)
 
     def learn(dp, move, change):
         return dp + np.outer(change - dp @ move, move) / max(move @ move, 1e-12)
 
     frac, doses, mass, over = solve(shape, f"{name}-start")
     record(shape, mass, over, "start")
+    if verify is not None:
+        verify(frac, doses)
     trust, slopes, small = 1.5, None, 0
     for _ in range(iterations):
         if slopes is None:
-            slopes = slopes_at(shape, doses, f"{name}-slope")
+            slopes = slopes_at(shape, f"{name}-slope")
         dp, dm = slopes
         n = shape.v.size
         # Unknowns: the moves, and the highest remaining excess.
@@ -280,7 +306,7 @@ def tune(model, shape, lim, m_ref, margin, iterations, name, slope_model=None):
     # Round, then grow one face at a time; a growth that does not help is undone and not retried.
     v = np.round(shape.v / ROUND) * ROUND
     s = shape.at(v)
-    dp, dm = slopes or slopes_at(shape, doses, f"{name}-slope")
+    dp, dm = slopes or slopes_at(shape, f"{name}-slope")
     frac, doses, mass, over = solve(s, f"{name}-round")
     record(s, mass, over, "rounded")
     banned = set()
