@@ -1,0 +1,12 @@
+# The wall problem for D-T: the same limit (an attenuation of 1,000), with a design region 96 cm
+# thick instead of 50. In 72 cm a wall of borated steel, LiH and polyethylene that all but filled
+# it (1.6 t) was still 2.2 times over the limit in OpenMC. Objective, limit, candidates, source and
+# library are the wall problem's.
+# The coarse model reads doses about 3 times too low here: use layers --correct with an OpenMC check.
+base = "../wall"
+source = "DT"
+
+[layout]
+distance = 101.0
+radius = 103.0   # distance + tally_length
+segment = 8.0    # twelve of 8 cm: two 4 cm cells each on the coarse model

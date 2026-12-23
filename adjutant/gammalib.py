@@ -242,15 +242,25 @@ def _save(path: Path, d: Mapping) -> None:
     tmp.rename(path)
 
 
+def _photon_order(path: Path) -> int:
+    """The scattering order of a saved photon entry."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        return f["scatter"].shape[0] - 1
+
+
 def _job(job):
     kind, name, endf, out, n_edges, order = job
     import time
 
     path = Path(out) / f"{name}.h5"
-    if path.exists():
-        return kind, name, "skipped", 0.0
-    t0 = time.time()
     gendf = path.with_suffix(".gendf")
+    if path.exists():
+        if kind == "production" or _photon_order(path) >= order:
+            return kind, name, "skipped", 0.0
+        gendf.unlink(missing_ok=True)  # made at a lower scattering order
+    t0 = time.time()
     try:
         mat = endf_mat(endf)
         if kind == "production":
@@ -295,7 +305,8 @@ def build(
     processes: int = 20,
 ) -> None:
     """Process the nuclides' production and the elements' interaction data into
-    ``out_dir``/gamma/. Resumable: finished entries are skipped."""
+    ``out_dir``/gamma/. Resumable: finished entries are skipped, except
+    photon entries of a lower scattering order, which are made again."""
     import time
     from concurrent.futures import ProcessPoolExecutor, as_completed
 
@@ -328,8 +339,11 @@ def gamma_dir(xslib_path: str | Path) -> Path:
     return Path(xslib_path).parent / "gamma"
 
 
-def load(xslib_path: str | Path, nuclides: Sequence[str], elements: Sequence[str]) -> dict:
-    """{'production': {nuclide: [from][to]}, 'photon': {element: {...}}}."""
+def load(
+    xslib_path: str | Path, nuclides: Sequence[str], elements: Sequence[str], order: int
+) -> dict:
+    """{'production': {nuclide: [from][to]}, 'photon': {element: {...}}}, the photon scattering
+    at ``order`` (entries saved at a higher one are cut to it)."""
     import h5py
 
     d = gamma_dir(xslib_path)
@@ -338,6 +352,10 @@ def load(xslib_path: str | Path, nuclides: Sequence[str], elements: Sequence[str
         for n in names:
             with h5py.File(d / kind / f"{n}.h5", "r") as f:
                 out[kind][n] = {k: f[k][()] for k in f}
+    for n, e in out["photon"].items():
+        if e["scatter"].shape[0] <= order:
+            raise ValueError(f"photon entry {n} is below P{order}: run build at that order")
+        e["scatter"] = e["scatter"][: order + 1]
     return out
 
 

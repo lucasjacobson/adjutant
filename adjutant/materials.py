@@ -2,13 +2,14 @@
 designs.
 
 Entries are from the PNNL Compendium of Material Composition Data for Radiation Transport
-Modeling (PNNL-15870 Rev. 1), with that document's densities, and their IDs are the compendium's
+Modeling (PNNL-15870 Rev. 2), with that document's densities, and their IDs are the compendium's
 entry numbers, except two that the compendium does not have: 501, the U-235 of caribu's target,
 and 1001, lithium-loaded polyethylene (polyethylene with 7.5 wt% LiF, its lithium 95% Li-6; made
 here by weight, ``_by_weight``). Most entries are nuclide atom fractions; those added for the
-shield problem (42 boron carbide, 189 lead, 331 stainless steel 304, 364 titanium hydride, 369
-tungsten, 409 zirconium hydride) are the compendium's element atom fractions expanded with
-natural abundances (``_nuclides``).
+shield and wall problems (42 boron carbide, 87 barite concrete, 90 colemanite-baryte concrete,
+101 magnetite concrete, 189 lead, 196 lithium hydride, 324 borated stainless steel, 331 stainless
+steel 304, 364 titanium hydride, 369 tungsten, 409 zirconium hydride) are the compendium's
+element atom fractions expanded with natural abundances (``_nuclides``).
 
 Each problem picks its candidates for δR from this compendium (its library.py).
 """
@@ -256,10 +257,91 @@ _DATA: dict[int, tuple[str, float, dict[str, float], tuple[str, ...]]] = {
         ),
         ("c_H_in_CH2",),
     ),
-    # PNNL entries added for the shield problem: element atom fractions from the compendium,
-    # expanded with natural abundances
+    # PNNL entries added for the shield and wall problems: element atom fractions from the
+    # compendium, expanded with natural abundances
     42: ("Boron Carbide", 2.52, _nuclides({"B": 0.8, "C": 0.2}), ()),
+    87: (
+        "Concrete, Barite (Type BA)",
+        3.35,
+        _nuclides(
+            {
+                "H": 0.109599,
+                "O": 0.600196,
+                "Mg": 0.001515,
+                "Al": 0.004777,
+                "Si": 0.011474,
+                "S": 0.103647,
+                "Ca": 0.038594,
+                "Fe": 0.026213,
+                "Ba": 0.103985,
+            }
+        ),
+        ("c_H_in_H2O",),
+    ),
+    90: (
+        "Concrete, Colemanite-baryte",
+        3.2,
+        _nuclides(
+            {
+                "H": 0.208721,
+                "B": 0.022432,
+                "O": 0.539767,
+                "Na": 0.001184,
+                "Mg": 0.002241,
+                "Al": 0.005596,
+                "Si": 0.015511,
+                "S": 0.074331,
+                "Ca": 0.052248,
+                "Mn": 0.000045,
+                "Fe": 0.004565,
+                "Ba": 0.073358,
+            }
+        ),
+        ("c_H_in_H2O",),
+    ),
+    101: (
+        "Concrete, Magnetite",
+        3.53,
+        _nuclides(
+            {
+                "H": 0.082377,
+                "O": 0.551000,
+                "Mg": 0.010248,
+                "Al": 0.023218,
+                "Si": 0.024456,
+                "S": 0.001177,
+                "Ca": 0.047269,
+                "Ti": 0.030274,
+                "V": 0.001630,
+                "Cr": 0.000871,
+                "Mn": 0.000962,
+                "Fe": 0.226518,
+            }
+        ),
+        ("c_H_in_H2O",),
+    ),
     189: ("Lead", 11.35, _nuclides({"Pb": 1.0}), ()),
+    196: ("Lithium Hydride", 0.82, _nuclides({"Li": 0.5, "H": 0.5}), ()),
+    324: (
+        "Steel, Boron Stainless",
+        7.87,
+        _nuclides(
+            {
+                "B": 0.056685,
+                "C": 0.002181,
+                "N": 0.000374,
+                "Si": 0.012871,
+                "P": 0.000034,
+                "S": 0.000049,
+                "Cr": 0.196075,
+                "Mn": 0.018214,
+                "Fe": 0.594355,
+                "Co": 0.000267,
+                "Ni": 0.118895,
+            }
+        ),
+        (),
+    ),
     331: (
         "Steel, Stainless 304",
         8.03,

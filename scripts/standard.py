@@ -35,13 +35,18 @@ NAMES = {
     41: "B",
     42: "B4C",
     69: "graphite",
+    87: "barite concrete",
+    90: "colemanite concrete",
+    101: "magnetite concrete",
     109: "concrete",
     112: "Cu",
     144: "Gd",
     172: "Fe",
     189: "Pb",
+    196: "LiH",
     274: "borated PE",
     275: "PE",
+    324: "borated SS",
     331: "SS304",
     364: "TiH2",
     369: "W",
@@ -69,6 +74,11 @@ COLOURS = {  # caribu's plots' colours where they share a material
     42: "#155e75",  # B4C, dark teal
     189: "#8b5e3c",  # Pb, brown
     109: "#b8a88a",  # concrete, tan
+    87: "#7c8f5a",  # barite concrete, olive
+    90: "#d9b44a",  # colemanite-baryte concrete, straw
+    101: "#5b4636",  # magnetite concrete, dark brown
+    196: "#7fd1e8",  # LiH, pale blue
+    324: "#8a94a6",  # borated stainless steel, grey blue
 }
 OTHER = "#9c9c9c"
 FIXED = {"tube wall and cap (SS304)": "#334155", "tally": "#edae49"}
@@ -81,10 +91,13 @@ def colour(cid):
 def cmd_sn(spec, source, args):
     from mpi4py import MPI
 
-    ids = None
+    ids = nodes = None
+    if args.nodes:
+        with np.load(args.nodes) as f:
+            nodes = (f["r"], f["x"])
     if args.ids:
-        r, x, start, _ = std.mesh(spec.layout)
-        ids = np.load(args.ids).reshape(start.shape)
+        r, x = nodes or std.mesh(spec.layout)[:2]
+        ids = np.load(args.ids).reshape(len(r) - 1, len(x) - 1)
     res = std.sn_solve(
         spec,
         source,
@@ -93,6 +106,8 @@ def cmd_sn(spec, source, args):
         library=args.library,
         save_fluxes=args.save_fluxes,
         tally_at=args.tally_at,
+        nodes=nodes,
+        weights=np.load(args.weights) if args.weights else None,
         polar=args.polar,
         azimuthal=args.azimuthal,
         order=args.order,
@@ -110,6 +125,8 @@ def cmd_sn(spec, source, args):
             f"setup {res['t_setup']:.1f} s, solve {res['t_solve']:.1f} s"
         )
         print("balance: " + ", ".join(f"{k} {v:.5g}" for k, v in res["balance"].items()))
+        if args.parts:
+            np.save(args.parts, res["parts"])
         print(f"estimate: {res['estimate']:.5e} {std.UNITS[spec.response]}")
 
 
@@ -181,7 +198,7 @@ def draw_section(ax, spec, r, x, rgb, tally=None):
     for b, c in (
         (L.tube_wall, FIXED["tube wall and cap (SS304)"]),
         (L.cap, FIXED["tube wall and cap (SS304)"]),
-        (tally or L.tally, FIXED["tally"]),
+        *((b, FIXED["tally"]) for b in ([tally] if tally else L.tally_boxes)),
     ):
         for lo in (b[0], -b[1]):
             ax.add_patch(Rectangle((b[2], lo), b[3] - b[2], b[1] - b[0], fc=c, ec="none"))
@@ -317,7 +334,7 @@ def cmd_geometry(spec, source, args):
         ax.add_patch(Rectangle((s[2], lo), s[3] - s[2], s[1] - s[0], fc="#d1495b", ec="none"))
     ax.set_xlabel("x (cm)")
     ax.set_ylabel("r (cm), mirrored")
-    what = f"standoff {spec.layout.standoff:g} cm, " if spec.layout.design_slab else ""
+    what = f"cavity {spec.layout.cavity:g} cm, " if spec.layout.cavity else ""
     ax.set_title(
         f"Standard layout ({spec.name}): start design, {what}{len(r) - 1} x {len(x) - 1} mesh cells"
     )
@@ -363,6 +380,9 @@ def main():
     p.add_argument("--library", type=Path)
     p.add_argument("--save-fluxes", type=Path, metavar="DIR")
     p.add_argument("--tally-at", type=float, metavar="X", help="the tally in the column at x")
+    p.add_argument("--nodes", type=Path, help="npz with the mesh nodes r and x (with --ids)")
+    p.add_argument("--weights", type=Path, help="wall: weight of each tally segment (npy)")
+    p.add_argument("--parts", type=Path, help="wall: write each segment's dose here (npy)")
     p = add("design")
     from adjutant.design import add_arguments
 

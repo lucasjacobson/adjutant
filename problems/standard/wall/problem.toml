@@ -1,0 +1,35 @@
+# Wall: the lightest shield around the source that keeps the neutron + photon dose rate (effective
+# dose, AP) at or below a limit everywhere outside it. The limit is the unshielded dose divided by
+# ``attenuation``, so it does not depend on the source strength.
+# The source sits in a void cavity; the wall wraps around it in front (+x) and at the side (+r), and
+# so does the tally, in segments about 5.5 cm long that must each meet the limit. The unshielded
+# dose is the highest of any segment with the design region empty, from OpenMC. Behind the source
+# the problem is open to vacuum; no straight line from it gets around the wall to the tally.
+# Layout: adjutant/standard.py. The loop: adjutant/minmass.py; run with
+# python -m adjutant.minmass wall COMMAND.
+objective = "mass"
+attenuation = 1000.0
+reference = 274  # borated polyethylene: masses are relative to a wall full of it
+response  = "dose"
+source    = "DD"
+# Materials used in bulk, so that a design can end in whole-material layers: water, plain, borated
+# and lithium polyethylene, the hydrides (Li, Ti, Zr), B4C, metals (Fe, SS304, borated SS, Cu, W,
+# Pb) and concretes (ordinary, barite, magnetite, colemanite-baryte). No sheet materials (Boral).
+candidates = [42, 87, 90, 101, 109, 112, 172, 189, 196, 274, 275, 324, 331, 364, 369, 392, 409, 1001]
+# P5, as for the shield: 14 MeV neutrons scatter sharply forward in tungsten.
+order = 5
+
+[layout]
+cavity = 5.0
+distance = 55.0  # a wall 50 cm thick
+tally_length = 2.0
+radius = 57.0    # distance + tally_length
+back = 10.0
+beyond = 0.0
+cell = 3.0
+# Finer in x round the source and the wall's rear edge: with 2-3 cm cells there the side segment
+# level with the source read 18% below OpenMC, with these 0.3%.
+near_cell = 1.2
+near_radius = 0.0
+near_back = 10.0
+near_front = 8.0

@@ -95,7 +95,9 @@ def solve(
     """Solve forward or adjoint on the mesh (nodes ``r``, ``x``; material ids [ir, ix]).
 
     ``source_density`` is per cm³ per group in the source box, ``response`` per group, applied to
-    the flux integrated over the response box. Cells with id SUB + m are material m scaled by
+    the flux integrated over the response box. ``response_box`` may also be a list of boxes, with
+    ``response`` one row per box: the estimate is their sum, and a forward solve returns each box's
+    part as ``parts``. Cells with id SUB + m are material m scaled by
     ``substitute`` = (m, density factor). Returns the estimate, the group fluxes integrated over
     both boxes, OpenSn's balance table, the number of groupsets and the times. Call under MPI with
     the same arguments on every rank. With coupled neutron-gamma cross sections, ``neutron_groups``
@@ -171,20 +173,24 @@ def solve(
     ]
     sets.sort(key=lambda s: s["groups_from_to"][0])
 
+    many = np.ndim(response_box) == 2
+    boxes = list(response_box) if many else [response_box]
+    rows = np.atleast_2d(response)
     if adjoint:
-        src = VolumetricSource(
-            logical_volume=region(response_box), group_strength=list(response[::-1])
-        )
+        src = [
+            VolumetricSource(logical_volume=region(b), group_strength=list(row[::-1]))
+            for b, row in zip(boxes, rows, strict=True)
+        ]
     else:
-        src = VolumetricSource(
-            logical_volume=region(source_box), group_strength=list(source_density)
-        )
+        src = [
+            VolumetricSource(logical_volume=region(source_box), group_strength=list(source_density))
+        ]
     problem = DiscreteOrdinatesCurvilinearProblem(
         mesh=mesh,
         num_groups=groups,
         groupsets=sets,
         xs_map=[{"block_ids": [i], "xs": x_} for i, x_ in xs.items()],
-        volumetric_sources=[src],
+        volumetric_sources=src,
         options={"save_angular_flux": save_fluxes is not None},
         boundary_conditions=[
             {"name": "rmin", "type": "reflecting"},
@@ -202,7 +208,10 @@ def solve(
     t_solve = time.time() - t0 - t_setup
     balance = solver.ComputeBalanceTable()
     at_src = sn.volume_integrals(problem, region(source_box))
-    at_rsp = sn.volume_integrals(problem, region(response_box))
+    # A list of boxes needs its integrals only in the forward solve.
+    at_rsp = [
+        sn.volume_integrals(problem, region(b)) for b in (boxes if not (many and adjoint) else [])
+    ]
     if save_fluxes is not None:
         out_dir = Path(save_fluxes)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -221,11 +230,13 @@ def solve(
     if adjoint:
         estimate = float(np.dot(source_density, at_src[::-1]))
     else:
-        estimate = float(np.dot(response, at_rsp))
+        parts = [float(np.dot(row, phi)) for row, phi in zip(rows, at_rsp, strict=True)]
+        estimate = sum(parts)
     return {
         "estimate": estimate,
         "at_source": at_src,
-        "at_response": at_rsp,
+        "at_response": np.array(at_rsp) if many else at_rsp[0],
+        "parts": None if adjoint else parts,
         "balance": balance,
         "groupsets": len(sets),
         "t_setup": t_setup,

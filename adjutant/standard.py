@@ -73,9 +73,12 @@ class Layout:
     tube_radius: float = 2.5  # inside
     wall: float = 0.5  # SS304 wall and end cap
     cell: float = 2.0  # target mesh size: 2 cm matched 1 cm to 1% (moderator, D-D)
-    # Above 0, a wall problem: the design region is only the slab from x = standoff (the source
-    # is at x = 0) to the tally's front face, across the whole radius; the rest is fixed void.
-    standoff: float = 0.0
+    # Above 0, a wraparound wall: a void cavity (r and x below ``cavity``) around the source, the
+    # design region from there to r and x = distance, and a tally of tally_length outside it, in
+    # front (+x) and at the side (+r, x > 0), scored in ``segments`` about ``segment`` cm long.
+    # Open to vacuum behind (x = -back). The radius must be distance + tally_length.
+    cavity: float = 0.0
+    segment: float = 5.5
     # Above 0, a graded mesh: cells at most near_cell for r < near_radius and for
     # -near_back < x < near_front (bands across the grid), at most ``cell`` elsewhere. The tally
     # keeps its length there, however many columns that is.
@@ -117,13 +120,43 @@ class Layout:
         return (0.0, self.tally_radius, self.distance, self.distance + self.tally_length)
 
     @property
-    def design_slab(self):
-        """The design region of a wall problem (standoff > 0), else None: all that is not fixed."""
-        if self.standoff <= 0:
+    def tally_boxes(self) -> list:
+        """The boxes the tally is made of: one, or a wraparound wall's front disc and side ring."""
+        if self.cavity <= 0:
+            return [self.tally]
+        return [
+            (0.0, self.radius, self.distance, self.end),
+            (self.distance, self.radius, 0.0, self.distance),
+        ]
+
+    @property
+    def segment_edges(self) -> list:
+        """Where the segments of a wraparound wall's tally end, in r (front) and x (side)."""
+        n = max(1, round((self.distance - self.cavity) / self.segment))
+        inner = np.linspace(self.cavity, self.distance, n + 1)
+        return [0.0, *(float(round(v, 9)) for v in inner)]
+
+    @property
+    def segments(self) -> list:
+        """The boxes a wraparound wall's dose limit applies to: rings of the front disc from the
+        axis out, the corner, then rings of the side from the corner back to x = 0."""
+        e, d = self.segment_edges, self.distance
+        pairs = list(zip(e[:-1], e[1:], strict=True))
+        front = [(a, b, d, self.end) for a, b in pairs]
+        side = [(d, self.radius, a, b) for a, b in reversed(pairs)]
+        return [*front, (d, self.radius, d, self.end), *side]
+
+    @property
+    def design_boxes(self) -> list | None:
+        """The design region of a wraparound wall, else None: all that is not fixed."""
+        if self.cavity <= 0:
             return None
-        if not self.wall < self.standoff < self.distance:
-            raise ValueError("the standoff must lie between the end cap and the tally")
-        return (0.0, self.radius, self.standoff, self.distance)
+        c, d = self.cavity, self.distance
+        if not self.tube_radius + self.wall <= c < d:
+            raise ValueError("the cavity must hold the tube and end before the tally")
+        if abs(self.radius - d - self.tally_length) > 1e-9 or self.beyond:
+            raise ValueError("a wall problem needs radius = distance + tally_length and beyond = 0")
+        return [(0.0, d, c, d), (c, d, -self.back, c)]
 
 
 @dataclass
@@ -132,7 +165,7 @@ class Spec:
 
     name: str
     dir: Path
-    objective: str  # maximize | minimize
+    objective: str  # maximize | minimize | mass (adjutant.minmass)
     response: str
     source: str
     candidates: tuple[int, ...]
@@ -143,6 +176,8 @@ class Spec:
     azimuthal: int = 64
     order: int = ORDER  # scattering order (P_N) of the library and the solves
     base: Path | None = None  # a problem whose source and library this one uses
+    reference: int | None = None  # mass: a wall full of this is the scale of mass
+    attenuation: float = 0.0  # mass: limit = the unshielded peak segment dose / this
 
     @property
     def minimize(self) -> bool:
@@ -212,9 +247,17 @@ def load(problem: str | Path) -> Spec:
         azimuthal=cfg.get("azimuthal", 64),
         order=cfg.get("order", ORDER),
         base=base,
+        reference=cfg.get("reference"),
+        attenuation=float(cfg.get("attenuation", 0.0)),
     )
-    if spec.objective not in ("maximize", "minimize"):
-        raise ValueError(f"objective must be maximize or minimize, not {spec.objective}")
+    if spec.objective not in ("maximize", "minimize", "mass"):
+        raise ValueError(f"objective must be maximize, minimize or mass, not {spec.objective}")
+    if (spec.objective == "mass") != (spec.layout.cavity > 0):
+        raise ValueError("the mass objective goes with a wraparound wall (layout cavity)")
+    if spec.objective == "mass" and spec.reference not in spec.candidates:
+        raise ValueError("the mass objective needs a reference material among the candidates")
+    if spec.objective == "mass" and spec.attenuation <= 1:
+        raise ValueError("the mass objective needs an attenuation above 1")
     if spec.response not in RESPONSES:
         raise ValueError(f"response must be one of {RESPONSES}, not {spec.response}")
     if spec.source not in SOURCES:
@@ -240,25 +283,26 @@ def _nodes(planes, cell, near=None):
     return sn.mesh_nodes(planes, counts)
 
 
-def mesh(layout: Layout):
-    """Nodes r, x (a plane on every boundary, cells at most ``layout.cell``), the start material
-    map [ir, ix] with water in the design region, and the fixed cells [ir, ix]."""
+def mesh(layout: Layout, planes_r=(), planes_x=()):
+    """Nodes r, x (a plane on every boundary and at ``planes_r`` and ``planes_x``, cells at most
+    ``layout.cell``), the start material map [ir, ix] with water in the design region, and the
+    fixed cells [ir, ix]."""
     L = layout
     boxes = [L.world, L.tube, L.tube_wall, L.cap, L.source, L.tally]
-    if L.design_slab:
-        boxes.append(L.design_slab)
+    if L.design_boxes:
+        boxes += [*L.design_boxes, *L.segments]
     near_r = near_x = None
     if L.near_cell > 0:
-        if L.distance + L.tally_length > L.near_front + 1e-9:
+        if L.cavity <= 0 and L.distance + L.tally_length > L.near_front + 1e-9:
             raise ValueError("the tally must lie in the fine part of a graded mesh (near_front)")
         near_r = (0.0, L.near_radius, L.near_cell)
         near_x = (-L.near_back, L.near_front, L.near_cell)
-    r = _nodes([v for b in boxes for v in b[:2]], L.cell, near_r)
-    x = _nodes([v for b in boxes for v in b[2:]], L.cell, near_x)
+    r = _nodes([*planes_r, *(v for b in boxes for v in b[:2])], L.cell, near_r)
+    x = _nodes([*planes_x, *(v for b in boxes for v in b[2:])], L.cell, near_x)
     steel = rz.in_box(r, x, L.tube_wall) | rz.in_box(r, x, L.cap)
     fixed = steel | rz.in_box(r, x, L.tube) | rz.in_box(r, x, L.tally)
-    if L.design_slab:
-        fixed |= ~rz.in_box(r, x, L.design_slab)
+    if L.design_boxes:
+        fixed |= ~np.any([rz.in_box(r, x, b) for b in L.design_boxes], axis=0)
     ids = np.where(fixed, sn.VOID, compendium.WATER)
     ids[steel] = SS304
     return r, x, ids, fixed
@@ -428,7 +472,7 @@ def build_library(spec: Spec, library: Path | None = None) -> None:
         nuclides = sorted({n for m in materials.values() for n in m.get_nuclide_atom_densities()})
         elements = sorted({gammalib.element_of(n) for n in nuclides})
         gammalib.build(endf_dir(), Path(library).parent, nuclides, elements, fine, order=spec.order)
-        gam = gammalib.load(library, nuclides, elements)
+        gam = gammalib.load(library, nuclides, elements, spec.order)
     out = {}
     for mid, m in materials.items():
         xs = xslib.collapse(xslib.material_xs(lib, m, shield=True), fine, weights, edges)
@@ -498,14 +542,33 @@ UNITS = {"u235-fission": "fissions per U-235 atom per s", "dose": "pSv/s"}
 
 
 def sn_solve(
-    spec, source, mode, ids=None, library=None, save_fluxes=None, tally_at=None, **kw
+    spec,
+    source,
+    mode,
+    ids=None,
+    library=None,
+    save_fluxes=None,
+    tally_at=None,
+    nodes=None,
+    weights=None,
+    **kw,
 ) -> dict:
     """rz.solve on the layout's mesh; ``ids`` defaults to the start design, ``tally_at`` moves
-    the tally (tally_box). Call under MPI."""
+    the tally (tally_box). ``nodes`` = (r, x) replaces the mesh (``ids`` is then needed). On a
+    wraparound wall the response is each segment's mean dose (``parts``), times ``weights`` (one
+    per segment, default 1). Call under MPI."""
     from mpi4py import MPI
 
     r, x, start, _ = mesh(spec.layout)
-    box = tally_box(spec, r, x, tally_at)
+    if nodes is not None:
+        r, x = nodes
+    if spec.layout.cavity > 0:
+        box = spec.layout.segments
+        w = np.ones(len(box)) if weights is None else np.asarray(weights, dtype=float)
+        response = np.array([v * response_vector(spec, b) for v, b in zip(w, box, strict=True)])
+    else:
+        box = tally_box(spec, r, x, tally_at)
+        response = response_vector(spec, box)
     if MPI.COMM_WORLD.rank == 0:
         source_density(spec, source)  # computed once, then read from the cache by every rank
     MPI.COMM_WORLD.Barrier()
@@ -521,7 +584,7 @@ def sn_solve(
         spec.layout.source,
         source_density(spec, source),
         box,
-        response_vector(spec, box),
+        response,
         spec.void_xs,
         save_fluxes=save_fluxes,
         neutron_groups=int(np.load(spec.response_file)["neutron_groups"]),
@@ -608,6 +671,8 @@ def csg_model(spec, source, particles, batches, isotropic=True, windows=None):
     import openmc
 
     L = spec.layout
+    if L.cavity > 0:
+        raise ValueError("a wraparound wall has no CSG model: use adjutant.minmass's check")
     # One surface per position, shared by every cell that touches it; the world's are vacuum.
     planes, cylinders = {}, {}
 
@@ -635,17 +700,10 @@ def csg_model(spec, source, particles, batches, isotropic=True, windows=None):
     tally = openmc.Cell(name="tally", region=cyl(L.tally))
     fixed = [tube, wall, cap, tally]
     cells = [*fixed]
-    if L.design_slab:  # water in the slab, void around it
-        design = openmc.Cell(name="design", fill=water, region=cyl(L.design_slab))
-        rest = openmc.Cell(name="void", region=world & ~design.region)
-        for c in fixed:
-            rest.region &= ~c.region
-        cells += [design, rest]
-    else:
-        design = openmc.Cell(name="design", fill=water, region=world)
-        for c in fixed:
-            design.region &= ~c.region
-        cells.append(design)
+    design = openmc.Cell(name="design", fill=water, region=world)
+    for c in fixed:
+        design.region &= ~c.region
+    cells.append(design)
     model = openmc.Model(geometry=openmc.Geometry(cells))
     model.materials = openmc.Materials([water, steel])
     model.settings = settings(spec, source, particles, batches, isotropic, windows)
@@ -673,10 +731,21 @@ def ring_check(
 
 
 def run_sn(
-    spec, source, mode, ids_file, lib_file, flux_dir, ranks, log, quiet=False, tally_at=None
+    spec,
+    source,
+    mode,
+    ids_file,
+    lib_file,
+    flux_dir,
+    ranks,
+    log,
+    quiet=False,
+    tally_at=None,
+    extra=(),
 ) -> float:
     """scripts/standard.py sn under mpiexec, fluxes saved in ``flux_dir``; returns its estimate.
-    ``ids_file`` and ``lib_file`` may be None for the start design and library."""
+    ``ids_file`` and ``lib_file`` may be None for the start design and library; ``extra``: more
+    options for the command."""
     script = Path(__file__).resolve().parents[1] / "scripts" / "standard.py"
     env = dict(os.environ, OMPI_MCA_hwloc_base_use_hwthreads_as_cpus="1")
     cmd = ["mpiexec", "-n", str(ranks), sys.executable, "-u", str(script)]
@@ -687,6 +756,7 @@ def run_sn(
         cmd += ["--library", str(lib_file)]
     if tally_at is not None:
         cmd += ["--tally-at", repr(float(tally_at))]
+    cmd += [str(v) for v in extra]
     t0 = time.time()
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as f:
@@ -783,13 +853,15 @@ def coarse_spec(spec: Spec, source: str) -> Spec:
         "# Coarse screening model of the problem one directory up (adjutant.standard.COARSE).",
         f'objective = "{spec.objective}"',
         f'response = "{spec.response}"',
-        f'source = "{source}"',
+        f'source = "{spec.source}"',  # runs name theirs, so those of both can share this file
         f"candidates = {list(spec.candidates)}",
         f'groups = "{COARSE["groups"]}"',
         f"polar = {COARSE['polar']}",
         f"azimuthal = {COARSE['azimuthal']}",
         f"order = {spec.order}",
         *([f'base = "{shared.as_posix()}"'] if shared else []),
+        *([f"reference = {spec.reference}"] if spec.reference is not None else []),
+        *([f"attenuation = {spec.attenuation}"] if spec.attenuation else []),
         "",
         "[layout]",
         *(f"{f.name} = {getattr(layout, f.name)}" for f in fields(Layout)),
@@ -797,7 +869,9 @@ def coarse_spec(spec: Spec, source: str) -> Spec:
     text = "\n".join(lines) + "\n"
     toml = d / "problem.toml"
     if not toml.exists() or toml.read_text() != text:
-        toml.write_text(text)
+        new = d / f"problem.toml.{os.getpid()}"  # then swapped in: another run may be reading it
+        new.write_text(text)
+        new.replace(toml)
     coarse = load(d)
     make_source(coarse, source)  # once: it returns at once if built
     if not coarse.library.exists():
